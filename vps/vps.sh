@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.5 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.5.1 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
 # 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 一键自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.5"
+SCRIPT_VERSION="v2.5.1"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
@@ -417,8 +417,9 @@ print(json.dumps(merged))
     warp_route_rule="{ \"domain_suffix\": ${warp_domains_json}, \"action\": \"route\", \"outbound\": \"warp-out\" },"
   fi
 
-  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开 + 全链路 TFO 0-RTT + DoH 隐私 DNS + 防 BT 封号与内网隔离 + AnyTLS 填充抗特征）
-  cat > "${CONFIG_FILE}" <<EOF
+  # 3. 生成 sing-box 1.12+/1.14 服务端配置（先写临时文件校验再原子替换，零风险）
+  local tmp_cfg="${CONFIG_FILE}.tmp"
+  cat > "${tmp_cfg}" <<EOF
 {
   "log": { "level": "warn", "timestamp": true },
   "dns": {
@@ -508,6 +509,10 @@ print(json.dumps(merged))
 ${warp_endpoints_json}
   "outbounds": [{ "type": "direct", "tag": "direct" }],
   "route": {
+    "default_domain_resolver": {
+      "server": "dns-cf",
+      "strategy": "prefer_ipv4"
+    },
     "rules": [
       { "action": "sniff" },
       { "protocol": "bittorrent", "action": "reject" },
@@ -519,7 +524,12 @@ ${warp_endpoints_json}
   }
 }
 EOF
-  "${BIN_PATH}" check -c "${CONFIG_FILE}"
+  if ! "${BIN_PATH}" check -c "${tmp_cfg}"; then
+    rm -f "${tmp_cfg}"
+    err "sing-box 配置校验未通过，已保留原可用配置未改动"
+    exit 1
+  fi
+  mv -f "${tmp_cfg}" "${CONFIG_FILE}"
 
   # 4. 节点命名与参数拼接
   local p="${NODE_PREFIX}"
