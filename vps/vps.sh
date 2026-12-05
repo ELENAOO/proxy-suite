@@ -687,6 +687,13 @@ reload_sing_box() {
 }
 
 cleanup_legacy_cli() {
+  local self_path
+  self_path="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+  if [[ -f "${self_path}" && "${self_path}" != "${CLI_PATH}" ]]; then
+    install -m 755 "${self_path}" "${CLI_PATH}"
+  elif [[ ! -f "${CLI_PATH}" && -f "${LEGACY_CLI_PATH}" ]]; then
+    install -m 755 "${LEGACY_CLI_PATH}" "${CLI_PATH}"
+  fi
   if [[ -e "${LEGACY_CLI_PATH}" && "${LEGACY_CLI_PATH}" != "${CLI_PATH}" ]]; then
     rm -f "${LEGACY_CLI_PATH}"
     info "已自动移除旧快捷命令 ${LEGACY_CLI_PATH}，统一使用 ${GREEN}sb${NC}"
@@ -902,7 +909,7 @@ do_self_update() {
   local tmp_script
   tmp_script="$(mktemp)"
   trap 'rm -rf "${tmp_script}"' RETURN
-  curl -fsSL --max-time 15 "${REPO_RAW_URL}" -o "${tmp_script}"
+  curl -fsSL --max-time 15 "${REPO_RAW_URL}?t=$(date +%s)" -o "${tmp_script}"
   if ! bash -n "${tmp_script}"; then
     err "下载的新脚本语法校验未通过，已中止更新"
     return 1
@@ -1254,12 +1261,13 @@ show_menu() {
     echo "5. 一键智能全自动调优（自动按本机硬件/延迟/带宽调至最佳）"
     echo "6. WARP 原生解锁管理（支持自定义域名，廉价美机解锁 GPT/Netflix）"
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
-    echo "8. 更新 sb 管理脚本（GitHub）或更新 sing-box 内核"
-    echo "9. 查看运行状态与日志 / 重启服务"
-    echo "10. 彻底卸载"
+    echo "8. 一键拉取最新脚本并更新（GitHub 无损同步）"
+    echo "9. 更新官方 sing-box 内核"
+    echo "10. 查看运行状态与日志 / 重启服务"
+    echo "11. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
-    read -e -r -p "请输入数字 [0-10]: " c
+    read -e -r -p "请输入数字 [0-11]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -1268,21 +1276,15 @@ show_menu() {
       5) do_modify ;;
       6) do_warp_manage ;;
       7) do_check ;;
-      8)
-        echo "  a. 从 GitHub 更新 sb 管理脚本本身（无损同步）"
-        echo "  b. 更新官方 sing-box 最新内核"
-        read -e -r -p "请选择 [a/b]: " uc
-        if [[ "${uc,,}" == "a" ]]; then
-          do_self_update
-        elif [[ "${uc,,}" == "b" ]]; then
-          install_sing_box
-          if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
-        fi
+      8) do_self_update ;;
+      9)
+        install_sing_box
+        if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
         ;;
-      9) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
-      10) do_uninstall; exit 0 ;;
+      10) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      11) do_uninstall; exit 0 ;;
       0) exit 0 ;;
-      *) warn "请输入 0-10" ;;
+      *) warn "请输入 0-11" ;;
     esac
   done
 }
