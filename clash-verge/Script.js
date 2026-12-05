@@ -248,7 +248,7 @@ function main(config, profileName) {
     },
   };
 
-  // 4. 定义分流优先级（VPS 自身管理 IP 自动直连防 SSH 套娃断连、国内直连、AI 专用、海外代理）
+  // 4. 定义分流优先级（VPS 纯 IP 自动直连防 SSH 套娃断连，域名不强行直连防刷新订阅撞 SNI 阻断）
   const vpsDirectRules = [];
   const seenHosts = new Set();
   for (const p of validProxies) {
@@ -260,8 +260,6 @@ function main(config, profileName) {
       vpsDirectRules.push(`IP-CIDR,${h}/32,🎯 全球直连,no-resolve`);
     } else if (h.includes(":")) {
       vpsDirectRules.push(`IP-CIDR6,${h}/128,🎯 全球直连,no-resolve`);
-    } else {
-      vpsDirectRules.push(`DOMAIN,${h},🎯 全球直连`);
     }
   }
 
