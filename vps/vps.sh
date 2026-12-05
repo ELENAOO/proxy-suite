@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.7.1 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.7.2 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
-# 内置：Cloudflare域名真TLS证书与HTTPS订阅 + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
+# 内置：Cloudflare域名真TLS证书与双栈防卡死HTTPS订阅 + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.7.1"
+SCRIPT_VERSION="v2.7.2"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -358,7 +358,7 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import calendar, datetime, http.server, json, os, ssl, subprocess, sys
+import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys
 
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
@@ -533,17 +533,50 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+class DualStackSubServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    ssl_ctx = None
+
+    def __init__(self, port, handler_cls, ssl_ctx=None):
+        self.ssl_ctx = ssl_ctx
+        try:
+            self.address_family = socket.AF_INET6
+            super().__init__(("::", port), handler_cls)
+        except OSError:
+            self.address_family = socket.AF_INET
+            super().__init__(("0.0.0.0", port), handler_cls)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_INET6:
+            try:
+                self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except OSError:
+                pass
+        super().server_bind()
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(8)
+            if self.ssl_ctx is not None:
+                request = self.ssl_ctx.wrap_socket(request, server_side=True)
+            self.finish_request(request, client_address)
+        except Exception:
+            pass
+        finally:
+            self.shutdown_request(request)
+
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--stats":
         print(json.dumps(get_traffic_stats(), ensure_ascii=False))
         sys.exit(0)
     PORT = int(sys.argv[1])
     TOKEN = sys.argv[2]
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SubHandler)
+    ctx = None
     if has_real_tls():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(certfile=FULLCHAIN, keyfile=PRIVKEY)
-        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd = DualStackSubServer(PORT, SubHandler, ssl_ctx=ctx)
     httpd.serve_forever()
 PYEOF
   chmod 755 "${SUB_PY}"
