@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.6 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.7 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
-# 内置：Cloudflare域名真TLS证书与HTTPS订阅 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
+# 内置：Cloudflare域名真TLS证书与HTTPS订阅 + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.6"
+SCRIPT_VERSION="v2.7"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -77,11 +77,33 @@ install_deps() {
   export DEBIAN_FRONTEND=noninteractive
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -y >/dev/null
-    apt-get install -y curl openssl jq tar ca-certificates qrencode iptables iproute2 python3 traceroute >/dev/null
+    apt-get install -y curl openssl jq tar ca-certificates qrencode iptables iproute2 python3 traceroute vnstat >/dev/null
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute >/dev/null
+    dnf install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute vnstat >/dev/null
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute >/dev/null
+    yum install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute vnstat >/dev/null
+  fi
+}
+
+ensure_vnstat() {
+  if ! command -v vnstat >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update -y >/dev/null 2>&1 || true
+      apt-get install -y vnstat >/dev/null 2>&1 || true
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y vnstat >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y vnstat >/dev/null 2>&1 || true
+    fi
+  fi
+  if command -v vnstat >/dev/null 2>&1; then
+    local iface
+    iface="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+    systemctl enable --now vnstat >/dev/null 2>&1 || true
+    if [[ -n "${iface}" ]]; then
+      vnstat --add -i "${iface}" >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -275,6 +297,10 @@ ensure_v2_defaults() {
   WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.192.1}"
   WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS:-}"
   TLS_DOMAIN="${TLS_DOMAIN:-}"
+  TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB:-10240}"
+  TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY:-1}"
+  TRAFFIC_OFFSET_BYTES="${TRAFFIC_OFFSET_BYTES:-0}"
+  TRAFFIC_OFFSET_CYCLE="${TRAFFIC_OFFSET_CYCLE:-}"
 }
 
 save_env() {
@@ -306,6 +332,10 @@ ANYTLS_PORT="${ANYTLS_PORT}"
 ANYTLS_PASS="${ANYTLS_PASS}"
 SELF_SNI="${SELF_SNI}"
 TLS_DOMAIN="${TLS_DOMAIN}"
+TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB}"
+TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY}"
+TRAFFIC_OFFSET_BYTES="${TRAFFIC_OFFSET_BYTES}"
+TRAFFIC_OFFSET_CYCLE="${TRAFFIC_OFFSET_CYCLE}"
 SUB_PORT="${SUB_PORT}"
 SUB_TOKEN="${SUB_TOKEN}"
 WARP_ENABLE="${WARP_ENABLE}"
@@ -328,24 +358,137 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import http.server, os, ssl, sys
+import calendar, datetime, http.server, json, os, ssl, subprocess, sys
 
-PORT = int(sys.argv[1])
-TOKEN = sys.argv[2]
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
 PRIVKEY = os.path.join(BASE, "privkey.pem")
 ENV_FILE = os.path.join(BASE, "env")
 
-def has_real_tls():
-    domain = ""
+def read_env_map():
+    env = {}
     if os.path.isfile(ENV_FILE):
         with open(ENV_FILE, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
-                if line.startswith("TLS_DOMAIN="):
-                    domain = line.split("=", 1)[1].strip().strip('"').strip("'")
-                    break
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+def has_real_tls():
+    env = read_env_map()
+    domain = env.get("TLS_DOMAIN", "")
     return bool(domain) and os.path.isfile(FULLCHAIN) and os.path.isfile(PRIVKEY) and os.path.getsize(FULLCHAIN) > 0
+
+def get_default_iface():
+    try:
+        out = subprocess.check_output(["ip", "route", "show", "default"], text=True, timeout=2)
+        parts = out.split()
+        if "dev" in parts:
+            idx = parts.index("dev")
+            if idx + 1 < len(parts):
+                return parts[idx + 1]
+    except Exception:
+        pass
+    return ""
+
+def compute_cycle(today, reset_day):
+    reset_day = max(1, min(28, int(reset_day)))
+    y, m, d = today.year, today.month, today.day
+    if d >= reset_day:
+        start = datetime.date(y, m, reset_day)
+        ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+        nxt = datetime.date(ny, nm, min(reset_day, calendar.monthrange(ny, nm)[1]))
+    else:
+        py, pm = (y - 1, 12) if m == 1 else (y, m - 1)
+        start = datetime.date(py, pm, min(reset_day, calendar.monthrange(py, pm)[1]))
+        nxt = datetime.date(y, m, min(reset_day, calendar.monthrange(y, m)[1]))
+    return start, nxt
+
+def get_vnstat_tx_bytes(iface, start_date, next_date, reset_day):
+    try:
+        mode = "m" if reset_day == 1 else "d"
+        cmd = ["vnstat", "--json", mode]
+        if iface:
+            cmd += ["-i", iface]
+        raw = subprocess.check_output(cmd, text=True, timeout=3, stderr=subprocess.DEVNULL)
+        data = json.loads(raw)
+        ifaces = data.get("interfaces") or []
+        if not ifaces:
+            return 0, iface
+        target = ifaces[0]
+        if iface:
+            for item in ifaces:
+                if item.get("name") == iface:
+                    target = item
+                    break
+        used_iface = target.get("name", iface)
+        traffic = target.get("traffic") or {}
+        if reset_day == 1:
+            for m_item in traffic.get("month") or []:
+                dt = m_item.get("date") or {}
+                if dt.get("year") == start_date.year and dt.get("month") == start_date.month:
+                    return int(m_item.get("tx", 0)), used_iface
+            return 0, used_iface
+        else:
+            total_tx = 0
+            for d_item in traffic.get("day") or []:
+                dt = d_item.get("date") or {}
+                try:
+                    cur = datetime.date(int(dt.get("year")), int(dt.get("month")), int(dt.get("day")))
+                    if start_date <= cur < next_date:
+                        total_tx += int(d_item.get("tx", 0))
+                except Exception:
+                    continue
+            return total_tx, used_iface
+    except Exception:
+        return 0, iface
+
+def get_traffic_stats():
+    env = read_env_map()
+    try:
+        limit_gb = max(1.0, float(env.get("TRAFFIC_LIMIT_GB", "10240") or "10240"))
+    except Exception:
+        limit_gb = 10240.0
+    try:
+        reset_day = max(1, min(28, int(env.get("TRAFFIC_RESET_DAY", "1") or "1")))
+    except Exception:
+        reset_day = 1
+    try:
+        offset_bytes = int(env.get("TRAFFIC_OFFSET_BYTES", "0") or "0")
+    except Exception:
+        offset_bytes = 0
+    offset_cycle = env.get("TRAFFIC_OFFSET_CYCLE", "")
+
+    today = datetime.date.today()
+    start_date, next_date = compute_cycle(today, reset_day)
+    cycle_id = start_date.strftime("%Y-%m-%d")
+    iface = get_default_iface()
+    raw_tx, used_iface = get_vnstat_tx_bytes(iface, start_date, next_date, reset_day)
+    active_offset = offset_bytes if offset_cycle == cycle_id else 0
+    used_bytes = max(0, raw_tx + active_offset)
+    total_bytes = int(limit_gb * (1024 ** 3))
+    remain_bytes = max(0, total_bytes - used_bytes)
+    next_ts = int(datetime.datetime(next_date.year, next_date.month, next_date.day).timestamp())
+    pct = round((used_bytes / total_bytes) * 100.0, 2) if total_bytes > 0 else 0.0
+    return {
+        "iface": used_iface or "unknown",
+        "cycle_id": cycle_id,
+        "next_reset": next_date.strftime("%Y-%m-%d"),
+        "next_reset_ts": next_ts,
+        "reset_day": reset_day,
+        "limit_gb": limit_gb,
+        "raw_tx_bytes": raw_tx,
+        "active_offset_bytes": active_offset,
+        "used_bytes": used_bytes,
+        "total_bytes": total_bytes,
+        "remain_bytes": remain_bytes,
+        "used_gb": round(used_bytes / (1024 ** 3), 2),
+        "remain_gb": round(remain_bytes / (1024 ** 3), 2),
+        "pct": pct,
+    }
 
 class SubHandler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
@@ -377,10 +520,13 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
             return
         with open(target, "rb") as f:
             data = f.read()
+        stats = get_traffic_stats()
+        userinfo = f"upload=0; download={stats['used_bytes']}; total={stats['total_bytes']}; expire={stats['next_reset_ts']}"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Profile-Update-Interval", "24")
+        self.send_header("Subscription-Userinfo", userinfo)
         self.end_headers()
         self.wfile.write(data)
 
@@ -388,6 +534,11 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--stats":
+        print(json.dumps(get_traffic_stats(), ensure_ascii=False))
+        sys.exit(0)
+    PORT = int(sys.argv[1])
+    TOKEN = sys.argv[2]
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SubHandler)
     if has_real_tls():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1076,6 +1227,10 @@ do_install() {
   REALITY_SNI="$(pick_best_sni)"
   SELF_SNI="www.bing.com"
   TLS_DOMAIN=""
+  TRAFFIC_LIMIT_GB="10240"
+  TRAFFIC_RESET_DAY="1"
+  TRAFFIC_OFFSET_BYTES="0"
+  TRAFFIC_OFFSET_CYCLE=""
   HY2_UP_MBPS="50"
   HY2_DOWN_MBPS="200"
   HY2_OBFS_ENABLE="0"
@@ -1092,6 +1247,7 @@ do_install() {
 
   tune_bbr
   tune_journald
+  ensure_vnstat
 
   UUID="$("${BIN_PATH}" generate uuid)"
   local kp
@@ -1122,11 +1278,12 @@ do_install() {
 do_upgrade() {
   load_env || { do_install; return 0; }
   info "检测到已有部署，执行无损升级至 ${SCRIPT_VERSION}（保留原有端口、密钥与聚合订阅链接）..."
-  if ! command -v traceroute >/dev/null 2>&1; then
+  if ! command -v traceroute >/dev/null 2>&1 || ! command -v vnstat >/dev/null 2>&1; then
     install_deps
   fi
   tune_bbr
   tune_journald
+  ensure_vnstat
   if [[ -z "${SERVER_IPV6}" ]]; then
     SERVER_IPV6="$(detect_ipv6)"
   fi
@@ -1557,6 +1714,85 @@ do_domain_tls() {
   esac
 }
 
+do_traffic_manage() {
+  load_env || return 1
+  ensure_vnstat
+  [[ -f "${SUB_PY}" ]] || write_sub_server
+  while true; do
+    local st_json used_gb remain_gb limit_gb pct cycle_id next_reset raw_tx iface reset_day
+    st_json="$(python3 "${SUB_PY}" --stats 2>/dev/null || echo '{}')"
+    used_gb="$(echo "${st_json}" | jq -r '.used_gb // 0')"
+    remain_gb="$(echo "${st_json}" | jq -r '.remain_gb // 0')"
+    limit_gb="$(echo "${st_json}" | jq -r '.limit_gb // 10240')"
+    pct="$(echo "${st_json}" | jq -r '.pct // 0')"
+    cycle_id="$(echo "${st_json}" | jq -r '.cycle_id // ""')"
+    next_reset="$(echo "${st_json}" | jq -r '.next_reset // ""')"
+    raw_tx="$(echo "${st_json}" | jq -r '.raw_tx_bytes // 0')"
+    iface="$(echo "${st_json}" | jq -r '.iface // "unknown"')"
+    reset_day="$(echo "${st_json}" | jq -r '.reset_day // 1')"
+
+    local raw_gb
+    raw_gb="$(python3 -c "print(round(int('${raw_tx:-0}')/(1024**3), 2))" 2>/dev/null || echo 0)"
+    echo ""
+    echo -e "${CYAN}--- 流量配额与手动校准（电脑/小火箭订阅卡片同步原生显示进度条）---${NC}"
+    echo -e "监控网卡 / 周期 : ${iface} | 本周期起始: ${cycle_id} | 下次重置: ${GREEN}${next_reset}${NC} (每月 ${reset_day} 号)"
+    echo -e "当前出站已用    : ${GREEN}${used_gb} GB${NC} / ${limit_gb} GB  (剩余: ${GREEN}${remain_gb} GB${NC} | 占比: ${pct}%)"
+    echo -e "vnstat 原始读数 : ${raw_gb} GB (手动校准周期: ${TRAFFIC_OFFSET_CYCLE:-无}，换周期自动归零)"
+    echo "1. 手动校准本周期已用流量（输入云商后台看到的已用 GB，后续自动累加）"
+    echo "2. 设置月流量上限与每月重置日（甲骨文默认 10240 GB / 1 号，适配任意 VPS）"
+    echo "3. 清除手动校准偏移（恢复纯 vnstat 原始读数）"
+    echo "4. 查看 vnstat 每日 / 每月网卡流量明细"
+    echo "0. 返回"
+    read -e -r -p "请选择 [0-4]: " tc
+    case "${tc}" in
+      1)
+        local target_gb new_offset
+        read -e -r -p "请输入云商后台显示的本周期已用出站流量 (单位 GB，支持小数如 35.5): " target_gb
+        if ! [[ "${target_gb}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+          err "请输入有效数字（如 35.5 或 120）"
+          continue
+        fi
+        new_offset="$(python3 -c "print(int(round(float('${target_gb}')*(1024**3))) - int('${raw_tx:-0}'))" 2>/dev/null || echo 0)"
+        TRAFFIC_OFFSET_BYTES="${new_offset}"
+        TRAFFIC_OFFSET_CYCLE="${cycle_id}"
+        save_env
+        info "已精准校准本周期已用流量为 ${GREEN}${target_gb} GB${NC}！（后续新增流量将自动在此基础上累加，下周期自动归零）"
+        info "请到 Clash Verge Rev 或 iPhone 小火箭点一下「更新订阅」，进度条将立刻同步！"
+        ;;
+      2)
+        local nl nr
+        read -e -r -p "月出站流量配额 GB (甲骨文 10TB 填 10240，1TB 小鸡填 1024) [${TRAFFIC_LIMIT_GB}]: " nl
+        nl="${nl:-${TRAFFIC_LIMIT_GB}}"
+        if ! [[ "${nl}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then err "配额必须是数字"; continue; fi
+        read -e -r -p "每月重置日 [1-28，甲骨文自然月填 1] [${TRAFFIC_RESET_DAY}]: " nr
+        nr="${nr:-${TRAFFIC_RESET_DAY}}"
+        if ! [[ "${nr}" =~ ^[0-9]+$ ]] || (( nr < 1 || nr > 28 )); then err "重置日必须是 1 到 28 的整数"; continue; fi
+        TRAFFIC_LIMIT_GB="${nl}"
+        TRAFFIC_RESET_DAY="${nr}"
+        save_env
+        info "已更新配额为 ${GREEN}${TRAFFIC_LIMIT_GB} GB / 每月 ${TRAFFIC_RESET_DAY} 号重置${NC}，客户端点「更新订阅」立即生效！"
+        ;;
+      3)
+        TRAFFIC_OFFSET_BYTES="0"
+        TRAFFIC_OFFSET_CYCLE=""
+        save_env
+        info "已清除手动校准偏移，恢复纯 vnstat 原始统计"
+        ;;
+      4)
+        if command -v vnstat >/dev/null 2>&1; then
+          vnstat -d || true
+          echo ""
+          vnstat -m || true
+        else
+          warn "未安装 vnstat"
+        fi
+        ;;
+      0) return 0 ;;
+      *) warn "请输入 0-4" ;;
+    esac
+  done
+}
+
 do_uninstall() {
   read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
@@ -1574,9 +1810,27 @@ show_menu() {
     local st="${RED}未运行${NC}" sst="${RED}已关闭${NC}"
     if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then st="${GREEN}运行中${NC}"; fi
     if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then sst="${GREEN}运行中${NC}"; fi
+    local tf_line=""
+    if [[ -f "${SUB_PY}" && -f "${ENV_FILE}" ]]; then
+      local tf_json tf_used tf_limit tf_remain tf_pct tf_color="${GREEN}"
+      tf_json="$(python3 "${SUB_PY}" --stats 2>/dev/null || true)"
+      if [[ -n "${tf_json}" ]]; then
+        tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
+        tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
+        tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
+        tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
+        if python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=90 else 1)" 2>/dev/null; then
+          tf_color="${RED}"
+        elif python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=80 else 1)" 2>/dev/null; then
+          tf_color="${YELLOW}"
+        fi
+        tf_line="本周期出站: ${tf_color}${tf_used} GB${NC} / ${tf_limit} GB (剩余 ${tf_remain} GB | ${tf_pct}%)"
+      fi
+    fi
     echo ""
     echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: sb) =========${NC}"
     echo -e "节点内核: ${st}   |   聚合订阅服务: ${sst}"
+    [[ -n "${tf_line}" ]] && echo -e "${tf_line}"
     echo "1. 全新一键安装 / 重置（4 协议 + 0-RTT + Brutal + IPv6 + 聚合订阅）"
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
     echo "3. 查看单节点链接 / 打印 Clash YAML"
@@ -1588,11 +1842,12 @@ show_menu() {
     echo "9. 更新官方 sing-box 内核"
     echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
     echo "11. 绑定域名与真 TLS 证书（Cloudflare 自动签发/续签 + HTTPS 订阅）"
-    echo "12. 查看运行状态与日志 / 重启服务"
-    echo "13. 彻底卸载"
+    echo "12. 流量配额与手动校准（10TB 剩余显示 / 自定义月配额 / 重置日）"
+    echo "13. 查看运行状态与日志 / 重启服务"
+    echo "14. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
-    read -e -r -p "请输入数字 [0-13]: " c
+    read -e -r -p "请输入数字 [0-14]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -1608,10 +1863,11 @@ show_menu() {
         ;;
       10) do_harden ;;
       11) do_domain_tls ;;
-      12) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
-      13) do_uninstall; exit 0 ;;
+      12) do_traffic_manage ;;
+      13) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      14) do_uninstall; exit 0 ;;
       0) exit 0 ;;
-      *) warn "请输入 0-13" ;;
+      *) warn "请输入 0-14" ;;
     esac
   done
 }
@@ -1648,6 +1904,10 @@ case "${1:-}" in
     ;;
   --bind-domain)
     do_domain_tls
+    exit 0
+    ;;
+  --traffic)
+    do_traffic_manage
     exit 0
     ;;
   --self-update)

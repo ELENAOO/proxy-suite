@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.6（sing-box 4 协议 + 域名真证书/HTTPS订阅 + 智能调优 + 安全加固，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.7（sing-box 4 协议 + 域名真证书/HTTPS订阅 + 实时月流量进度条与校准 + 智能调优，快捷命令: sb）
 ├── clash-verge/
 │   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（极简 5 分组含 AI 防跳 IP + 机场完整分组 + 8 规则集）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + Chrome 统一指纹 + store-fake-ip）
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.6）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.7）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`）。
 - **4 协议常开 + 全链路 0-RTT + AnyTLS 官方填充抗特征 + 双栈 IPv6 晚高峰专线**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
@@ -60,6 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   - **服务端加密 DoH**：使用 Cloudflare `1.1.1.1` / Google `8.8.8.8` DoH 替代机房明文 DNS；
   - **低扎堆 Reality SNI 自动优选**：新装及自动调优时自动优选支持 TLS 1.3 + H2 且握手最快的低扎堆域名；
   - **一键系统安全加固（菜单 `10` / `sb --harden`）**：自动配置 `fail2ban` 保护当前 SSH 端口、开启 Ubuntu 无人值守安全补丁（绝不更换内核）与 `systemd-journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
+- **实时月流量配额、剩余显示与手动校准（菜单 `12` / `sb --traffic`）**：基于轻量 `vnstat` 跨重启持久化按月统计真实出站流量（默认甲骨文 `10240 GB` / 每月 `1` 号重置，适配任意 VPS 自定义上限与重置日），支持对照云商后台一键**手动校准已用流量**（换周期自动归零），并通过标准 `Subscription-Userinfo` 响应头让 **Clash Verge Rev、iPhone 小火箭与 `sb` 主菜单顶部** 四端同步显示实时流量进度条。
 - **一键绑定 Cloudflare 域名 + 真 TLS 证书 + HTTPS 订阅（菜单 `11` / `sb --bind-domain`）**：基于轻量 `acme.sh` + Cloudflare DNS-01（无需开放 80 端口，零常驻服务），自动签发 Let's Encrypt ECC-256 真证书并每 60 天静默续签；自动为 Hysteria2 / TUIC / AnyTLS 取消 `skip-cert-verify`，聚合订阅原生升级为 `https://`，并支持随时一键解绑回退。
 - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）**：无需手动逐项设置，自动探测本机 CPU/内存、地区前缀、三网回程延迟、国际出口实测带宽与公网 IPv6 连通性，一键自动匹配最佳 BDP 缓冲档位、Hy2 Brutal 上下行带宽、端口跳跃与双栈配置（服务端核心配置无变化时跳过重启，SSH 连接零闪断）。
 - **一键拉取最新脚本并更新（菜单 `8` / `sb --self-update`）**：通过 `commits/main.atom` 实时获取最新 commit SHA 穿透 CDN 缓存拉取最新版，自动语法校验并无损同步升级；更新官方 `sing-box` 内核独立为菜单 `9`。
