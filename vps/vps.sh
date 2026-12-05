@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.4 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.4.1 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
 # 内置：一键智能全自动调优 + 全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.4"
+SCRIPT_VERSION="v2.4.1"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
@@ -115,12 +115,12 @@ tune_bbr() {
     backlog="4096"
     info "检测到低内存 VPS (${mem_mb}MB)，自动应用 8MB 安全 BDP 缓冲防 OOM..."
   elif [[ "${profile}" == "us" ]]; then
-    # 欧美高延迟/易丢包线路 BDP 调优：32MB TCP/UDP 缓冲区
+    # 高延迟/跨境大缓冲档 BDP 调优：32MB TCP/UDP 缓冲区
     max_buf="33554432"
     def_buf="2097152"
     tcp_def="131072"
     backlog="16384"
-    info "应用 BDP 高延迟欧美档调优 (内存 ${mem_mb}MB | BBR + fq + 32MB 缓冲)..."
+    info "应用 BDP 高延迟大缓冲档调优 (内存 ${mem_mb}MB | BBR + fq + 32MB 缓冲)..."
   else
     info "应用 BDP 亚洲近距档调优 (内存 ${mem_mb}MB | BBR + fq + 16MB 缓冲)..."
   fi
@@ -745,7 +745,9 @@ WantedBy=multi-user.target"
 
   systemctl daemon-reload
   systemctl enable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" >/dev/null 2>&1
-  if [[ "${soft_mode}" == "--soft" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+  if [[ "${soft_mode}" == "--no-reload" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    systemctl restart "${SUB_SERVICE_NAME}"
+  elif [[ "${soft_mode}" == "--soft" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
     reload_sing_box
     systemctl restart "${SUB_SERVICE_NAME}"
   else
@@ -991,11 +993,18 @@ do_upgrade() {
   if [[ -z "${SERVER_IPV6}" ]]; then
     SERVER_IPV6="$(detect_ipv6)"
   fi
+  local old_cfg_hash="" new_cfg_hash=""
+  [[ -f "${CONFIG_FILE}" ]] && old_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
   save_env
   render_configs
   apply_hop
   open_firewall
-  setup_systemd --soft
+  [[ -f "${CONFIG_FILE}" ]] && new_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
+  if [[ "${old_cfg_hash}" == "${new_cfg_hash}" ]]; then
+    setup_systemd --no-reload
+  else
+    setup_systemd --soft
+  fi
   cleanup_legacy_cli
   info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
   info "快捷管理命令已统一为 ${GREEN}sb${NC}，请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
@@ -1124,7 +1133,7 @@ do_auto_tune() {
   if (( mem_mb < 512 )); then
     bdp_desc="小内存安全 8MB 缓冲 (防 OOM)"
   elif [[ "${BDP_PROFILE}" == "us" ]]; then
-    bdp_desc="高延迟欧美档 32MB 缓冲"
+    bdp_desc="高延迟大缓冲档 32MB 缓冲"
   fi
   info "[3/5] 回程平均延迟: $( (( avg_rtt > 0 )) && echo "${avg_rtt}ms" || echo "受限/按地区判定" ) -> 自动选定 BDP: ${GREEN}${BDP_PROFILE}${NC} (${bdp_desc})"
 
@@ -1158,13 +1167,20 @@ do_auto_tune() {
   fi
   HY2_HOP_ENABLE="1"
 
-  # 5. 应用内核调优、保存并零断流热重载
+  # 5. 应用内核调优、保存配置；仅当服务端 config.json 实际变化时才重载内核（彻底防 FinalShell 闪断）
+  local old_cfg_hash="" new_cfg_hash=""
+  [[ -f "${CONFIG_FILE}" ]] && old_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
   save_env
   tune_bbr
   render_configs
   apply_hop
   open_firewall
-  reload_sing_box
+  [[ -f "${CONFIG_FILE}" ]] && new_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
+  if [[ "${old_cfg_hash}" != "${new_cfg_hash}" ]] || ! systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    reload_sing_box
+  else
+    info "服务端核心配置未变化，跳过内核重启（当前 SSH 与代理连接 100% 零中断）"
+  fi
 
   # 6. 顺手检测 AI 原生解锁，给出是否需要开 WARP 的提示
   local code_oai code_gem
