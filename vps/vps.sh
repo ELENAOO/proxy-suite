@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.5.1 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.5.2 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
-# 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 一键自更新 + 聚合订阅
+# 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.5.1"
-REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
+SCRIPT_VERSION="v2.5.2"
+REPO_SLUG="ELENAOO/proxy-suite"
+REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
 BIN_PATH="/usr/local/bin/sing-box"
@@ -984,11 +985,20 @@ do_check() {
 }
 
 do_self_update() {
-  info "正在从 GitHub 拉取最新版 sb 管理脚本 (${REPO_RAW_URL})..."
+  local latest_sha fetch_url
+  latest_sha="$(curl -fsSL --max-time 8 "https://github.com/${REPO_SLUG}/commits/main.atom" 2>/dev/null \
+    | grep -oE 'Commit/[0-9a-f]{40}' | head -n 1 | cut -d'/' -f2 || true)"
+  if [[ -n "${latest_sha}" ]]; then
+    fetch_url="https://raw.githubusercontent.com/${REPO_SLUG}/${latest_sha}/vps/vps.sh"
+    info "正在从 GitHub 实时拉取最新版 sb 管理脚本 (commit ${latest_sha:0:7})..."
+  else
+    fetch_url="${REPO_RAW_URL}"
+    info "正在从 GitHub 拉取最新版 sb 管理脚本 (${fetch_url})..."
+  fi
   local tmp_script
   tmp_script="$(mktemp)"
   trap 'rm -rf "${tmp_script}"' RETURN
-  curl -fsSL --max-time 15 "${REPO_RAW_URL}?t=$(date +%s)" -o "${tmp_script}"
+  curl -fsSL --max-time 15 "${fetch_url}" -o "${tmp_script}"
   if ! bash -n "${tmp_script}"; then
     err "下载的新脚本语法校验未通过，已中止更新"
     return 1
