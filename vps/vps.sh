@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.2 (快捷命令: vps)
+# VPS 极简节点管理脚本 v2.3 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
 # 内置：全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.2"
+SCRIPT_VERSION="v2.3"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
 BIN_PATH="/usr/local/bin/sing-box"
-CLI_PATH="/usr/local/bin/vps"
+CLI_PATH="/usr/local/bin/sb"
+LEGACY_CLI_PATH="/usr/local/bin/vps"
 SERVICE_NAME="vps-sing-box"
 SUB_SERVICE_NAME="vps-sub"
 SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -658,8 +659,9 @@ proxy-groups:
   - name: ⚡ 自动测速
     type: url-test
     url: http://www.gstatic.com/generate_204
-    interval: 300
-    tolerance: 50
+    interval: 120
+    tolerance: 30
+    lazy: false
     proxies: [${all_names}]
 
 rules:
@@ -677,10 +679,18 @@ reload_sing_box() {
   fi
 }
 
+cleanup_legacy_cli() {
+  if [[ -e "${LEGACY_CLI_PATH}" && "${LEGACY_CLI_PATH}" != "${CLI_PATH}" ]]; then
+    rm -f "${LEGACY_CLI_PATH}"
+    info "已自动移除旧快捷命令 ${LEGACY_CLI_PATH}，统一使用 ${GREEN}sb${NC}"
+  fi
+}
+
 setup_systemd() {
+  local soft_mode="${1:-}"
   write_sub_server
-  cat > "${SERVICE_PATH}" <<EOF
-[Unit]
+  local new_svc new_sub_svc need_restart=0
+  new_svc="[Unit]
 Description=VPS sing-box Service
 After=network-online.target nss-lookup.target
 Wants=network-online.target
@@ -695,11 +705,9 @@ RestartSec=3s
 LimitNOFILE=1048576
 
 [Install]
-WantedBy=multi-user.target
-EOF
+WantedBy=multi-user.target"
 
-  cat > "${SUB_SERVICE_PATH}" <<EOF
-[Unit]
+  new_sub_svc="[Unit]
 Description=VPS Subscription HTTP Server
 After=network-online.target
 
@@ -710,12 +718,25 @@ Restart=on-failure
 RestartSec=3s
 
 [Install]
-WantedBy=multi-user.target
-EOF
+WantedBy=multi-user.target"
+
+  if [[ ! -f "${SERVICE_PATH}" ]] || [[ "$(cat "${SERVICE_PATH}")" != "${new_svc}" ]]; then
+    printf '%s\n' "${new_svc}" > "${SERVICE_PATH}"
+    need_restart=1
+  fi
+  if [[ ! -f "${SUB_SERVICE_PATH}" ]] || [[ "$(cat "${SUB_SERVICE_PATH}")" != "${new_sub_svc}" ]]; then
+    printf '%s\n' "${new_sub_svc}" > "${SUB_SERVICE_PATH}"
+    need_restart=1
+  fi
 
   systemctl daemon-reload
   systemctl enable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" >/dev/null 2>&1
-  systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}"
+  if [[ "${soft_mode}" == "--soft" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    reload_sing_box
+    systemctl restart "${SUB_SERVICE_NAME}"
+  else
+    systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}"
+  fi
   sleep 1
   systemctl is-active --quiet "${SERVICE_NAME}" || { err "sing-box 启动失败，请运行 journalctl -u ${SERVICE_NAME} -n 20"; exit 1; }
   systemctl is-active --quiet "${SUB_SERVICE_NAME}" || warn "订阅服务未启动，请检查 journalctl -u ${SUB_SERVICE_NAME} -n 10"
@@ -799,8 +820,8 @@ do_check() {
   code_oai="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://chatgpt.com 2>/dev/null || echo 000)"
   code_gem="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://gemini.google.com 2>/dev/null || echo 000)"
   code_cla="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://claude.ai 2>/dev/null || echo 000)"
-  code_nf1="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/81280792 2>/dev/null || echo 000)"
-  code_nf2="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/70143836 2>/dev/null || echo 000)"
+  code_nf1="$(curl -4 -sL -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/81280792 2>/dev/null || echo 000)"
+  code_nf2="$(curl -4 -sL -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/70143836 2>/dev/null || echo 000)"
 
   if [[ "${code_oai}" == "200" || "${code_oai}" == "301" || "${code_oai}" == "302" || "${code_oai}" == "307" ]]; then
     echo -e "  ChatGPT  : ${GREEN}原生可访问${NC} (HTTP ${code_oai})"
@@ -828,11 +849,20 @@ do_check() {
   # 4. 三网回程路由 + 丢包 + 国际出口单线程测速
   echo -e "\n${YELLOW}[4/4] 三网回程路由、延迟丢包与单线程出口测速${NC}"
   local targets=("广州电信|202.96.128.86" "上海联通|210.22.70.3" "北京移动|221.179.155.161")
-  local item label tip tr_out rtype ping_stat
+  local item label tip tr_out rtype ping_raw loss avg ping_stat
   for item in "${targets[@]}"; do
     label="${item%%|*}"
     tip="${item##*|}"
-    ping_stat="$(ping -4 -c 4 -i 0.3 -W 2 "${tip}" 2>/dev/null | tail -n 2 | tr '\n' ' ' | sed 's/.*\([0-9]*% packet loss\).*=\s*\([0-9.]*\)\/\([0-9.]*\).*/丢包:\1 均延:\3ms/' || echo 'ping超时')"
+    ping_raw="$(ping -4 -c 4 -i 0.3 -W 2 "${tip}" 2>/dev/null || true)"
+    loss="$(echo "${ping_raw}" | grep -oE '[0-9]+(\.[0-9]+)?% packet loss' | head -n 1 | awk '{print $1}' || true)"
+    avg="$(echo "${ping_raw}" | awk -F'/' '/rtt|round-trip/ {printf "%.1fms", $5}' || true)"
+    if [[ -n "${avg}" ]]; then
+      ping_stat="丢包:${loss:-0%} 均延:${avg}"
+    elif [[ -n "${loss}" ]]; then
+      ping_stat="丢包:${loss} (目标禁Ping或超时)"
+    else
+      ping_stat="ping超时"
+    fi
     if command -v traceroute >/dev/null 2>&1; then
       tr_out="$(traceroute -4 -n -m 12 -w 1 -q 1 "${tip}" 2>/dev/null || true)"
       rtype="$(classify_route "${tr_out}")"
@@ -861,7 +891,7 @@ do_check() {
 }
 
 do_self_update() {
-  info "正在从 GitHub 拉取最新版 vps.sh (${REPO_RAW_URL})..."
+  info "正在从 GitHub 拉取最新版 sb 管理脚本 (${REPO_RAW_URL})..."
   local tmp_script
   tmp_script="$(mktemp)"
   trap 'rm -rf "${tmp_script}"' RETURN
@@ -871,6 +901,7 @@ do_self_update() {
     return 1
   fi
   install -m 755 "${tmp_script}" "${CLI_PATH}"
+  cleanup_legacy_cli
   info "脚本已更新完毕，正在执行无损同步..."
   exec "${CLI_PATH}" --upgrade
 }
@@ -930,8 +961,9 @@ do_install() {
   apply_hop
   open_firewall
   setup_systemd
+  cleanup_legacy_cli
 
-  info "${SCRIPT_VERSION} 全自动部署完成！以后随时输入 ${GREEN}vps${NC} 打开管理面板。"
+  info "${SCRIPT_VERSION} 全自动部署完成！以后随时输入 ${GREEN}sb${NC} 打开管理面板。"
   show_nodes
 }
 
@@ -949,9 +981,10 @@ do_upgrade() {
   render_configs
   apply_hop
   open_firewall
-  setup_systemd
+  setup_systemd --soft
+  cleanup_legacy_cli
   info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
-  info "请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
+  info "快捷管理命令已统一为 ${GREEN}sb${NC}，请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
   show_nodes
 }
 
@@ -1068,11 +1101,11 @@ do_modify() {
 }
 
 do_uninstall() {
-  read -e -r -p "确认彻底卸载 vps 节点、订阅服务与配置？[y/N]: " ans
+  read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
   systemctl stop "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" 2>/dev/null || true
   systemctl disable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" 2>/dev/null || true
-  rm -f "${SERVICE_PATH}" "${SUB_SERVICE_PATH}" "${BIN_PATH}" "${CLI_PATH}" "${SYSCTL_PATH}"
+  rm -f "${SERVICE_PATH}" "${SUB_SERVICE_PATH}" "${BIN_PATH}" "${CLI_PATH}" "${LEGACY_CLI_PATH}" "${SYSCTL_PATH}"
   clear_hop
   rm -rf "${BASE_DIR}"
   systemctl daemon-reload
@@ -1085,7 +1118,7 @@ show_menu() {
     if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then st="${GREEN}运行中${NC}"; fi
     if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then sst="${GREEN}运行中${NC}"; fi
     echo ""
-    echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: vps) =========${NC}"
+    echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: sb) =========${NC}"
     echo -e "节点内核: ${st}   |   聚合订阅服务: ${sst}"
     echo "1. 全新一键安装 / 重置（4 协议 + 0-RTT + Brutal + IPv6 + 聚合订阅）"
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
@@ -1094,7 +1127,7 @@ show_menu() {
     echo "5. 性能与参数调优（BDP档位 / Brutal / 混淆 / IPv6 / 地区 / 端口）"
     echo "6. WARP 原生解锁管理（支持自定义域名，廉价美机解锁 GPT/Netflix）"
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
-    echo "8. 更新 vps 管理脚本（GitHub）或更新 sing-box 内核"
+    echo "8. 更新 sb 管理脚本（GitHub）或更新 sing-box 内核"
     echo "9. 查看运行状态与日志 / 重启服务"
     echo "10. 彻底卸载"
     echo "0. 退出"
@@ -1109,7 +1142,7 @@ show_menu() {
       6) do_warp_manage ;;
       7) do_check ;;
       8)
-        echo "  a. 从 GitHub 更新 vps 管理脚本本身（无损同步）"
+        echo "  a. 从 GitHub 更新 sb 管理脚本本身（无损同步）"
         echo "  b. 更新官方 sing-box 最新内核"
         read -e -r -p "请选择 [a/b]: " uc
         if [[ "${uc,,}" == "a" ]]; then

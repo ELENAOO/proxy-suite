@@ -57,8 +57,9 @@ function main(config, profileName) {
         name: "⚡ 自动测速",
         type: "url-test",
         url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        tolerance: 50,
+        interval: 120,
+        tolerance: 30,
+        lazy: false,
         proxies: allProxies,
       },
       {
@@ -104,8 +105,9 @@ function main(config, profileName) {
         name: "⚡ 自动测速",
         type: "url-test",
         url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        tolerance: 50,
+        interval: 120,
+        tolerance: 30,
+        lazy: false,
         proxies: allProxies,
       },
       {
