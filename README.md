@@ -6,6 +6,18 @@
 
 ---
 
+## 一键安装 / 无损升级（FinalShell 直接复制运行）
+
+在 Debian / Ubuntu VPS 上以 `root` 身份执行这一行命令即可（**新机自动完成全部安装；已安装过的机器自动无损升级并保留原有端口、密钥与聚合订阅链接**）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
+```
+
+安装完成后，以后随时在终端输入 **`vps`** 即可呼出纯数字中文管理面板。
+
+---
+
 ## 目录结构
 
 ```text
@@ -44,15 +56,10 @@
   - Clash Verge Rev / Mihomo / Stash → 自动下发 `clash.yaml`
   - Shadowrocket → 自动下发 Base64 订阅（并提供 1 个聚合订阅二维码扫码导入）
 - **一键安装 / 无损升级（FinalShell）**：
-  - 若当前仓库为 **Private 私有仓库**，在 VPS 上需携带只读 GitHub Token 拉取：
-    ```bash
-    curl -fsSL -H "Authorization: Bearer <你的GitHub_PAT>" https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
-    ```
-  - 若将本仓库（已 100% 脱敏，无任何密钥）改为 **Public**，可直接使用零 Token 一键命令：
-    ```bash
-    curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
-    ```
-  - `--setup` 会**自动判断**：新机器执行全自动安装；已有旧部署的机器自动执行**无损升级**（保留原有端口、密钥与订阅 URL，升级完各设备直接点「更新订阅」即可生效）。
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
+  ```
+  `--setup` 会**自动判断**：新机器执行全自动安装；已有旧部署的机器自动执行**无损升级**（保留原有端口、密钥与订阅 URL，升级完各设备直接点「更新订阅」即可生效）。
 - **日常管理**：SSH 登录 VPS 后随时输入 `vps` 打开纯数字中文菜单（支持自定义地区前缀如 `SG` / `US`）。
 
 ### 2. 电脑端（Windows / macOS — Clash Verge Rev）
