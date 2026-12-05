@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.7（sing-box 4 协议 + 域名真证书/HTTPS订阅 + 实时月流量进度条与校准 + 智能调优，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.7.2（sing-box 4 协议 + 域名真证书/双栈防卡死HTTPS订阅 + 月流量进度条与校准 + 智能调优，快捷命令: sb）
 ├── clash-verge/
 │   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（极简 5 分组含 AI 防跳 IP + 机场完整分组 + 8 规则集）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + Chrome 统一指纹 + store-fake-ip）
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.7）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.7.2）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`）。
 - **4 协议常开 + 全链路 0-RTT + AnyTLS 官方填充抗特征 + 双栈 IPv6 晚高峰专线**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |

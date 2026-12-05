@@ -12,10 +12,10 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2.7 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
-   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征），全链路启用 **TCP Fast Open (TFO 0-RTT)** 与 TUIC `reduce_rtt`。
+1. **VPS 端重构与 v2.7.2 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征、`tfo: false` + `min-idle-session: 0` 防 EOF），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6。
    - **实时月流量统计与手动校准（菜单 `12` / `sb --traffic`）**：集成轻量 `vnstat` 跨重启按月/自定义重置日统计出站流量（默认 `10240 GB` / 每月 `1` 号），支持手动校准云商后台真实已用 GB（下周期自动归零），并通过 `Subscription-Userinfo` 响应头在 Clash Verge Rev、Shadowrocket 与 `sb` 顶部四端同步原生显示剩余流量进度条。
-   - **一键绑定域名与真 TLS 证书（菜单 `11` / `sb --bind-domain`）**：通过 `acme.sh` + Cloudflare DNS-01 自动签发与 60 天静默续签 Let's Encrypt ECC-256 证书，彻底消除 `skip-cert-verify` 自签特征，并让 `vps-sub` 原生升级为 HTTPS 加密聚合订阅（支持一键解绑回退）。
+   - **一键绑定域名与真 TLS 证书（菜单 `11` / `sb --bind-domain`）**：通过 `acme.sh` + Cloudflare DNS-01 自动签发与 60 天静默续签 Let's Encrypt ECC-256 证书，彻底消除 `skip-cert-verify` 自签特征，且 `vps-sub` 采用 IPv4/IPv6 双栈子线程 8 秒超时防卡死原生 HTTPS 订阅（域名仅需添加单条灰云 `A` 记录，避免被宽带 IPv6 阻断）。
    - **安全与隐私加固**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号）与 `ip_is_private`（防内网/云元数据探测）；服务端 DNS 升级为原生加密 DoH（`1.1.1.1` / `8.8.8.8`）；低扎堆 Reality SNI 自动优选（排除 `www.apple.com` 扎堆池，当前新加坡实测已优选 `addons.mozilla.org`）；新增 **菜单 `10` / `sb --harden`** 一键部署 `fail2ban` + 无人值守安全补丁 + `journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
    - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）** + **菜单 `8` / `sb --self-update`** 通过 `commits/main.atom` 实时拉取最新 SHA 穿透 GitHub Raw 缓存；服务端 `config.json` 未变时自动跳过重载。
    - **客户端全端升级**：
