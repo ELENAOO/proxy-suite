@@ -248,9 +248,26 @@ function main(config, profileName) {
     },
   };
 
-  // 4. 定义分流优先级（国内直连、AI 专用、海外代理）
+  // 4. 定义分流优先级（VPS 自身管理 IP 自动直连防 SSH 套娃断连、国内直连、AI 专用、海外代理）
+  const vpsDirectRules = [];
+  const seenHosts = new Set();
+  for (const p of validProxies) {
+    const h = p && p.server ? String(p.server).trim() : "";
+    if (!h || seenHosts.has(h)) continue;
+    seenHosts.add(h);
+    if (seenHosts.size > 20) break;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+      vpsDirectRules.push(`IP-CIDR,${h}/32,🎯 全球直连,no-resolve`);
+    } else if (h.includes(":")) {
+      vpsDirectRules.push(`IP-CIDR6,${h}/128,🎯 全球直连,no-resolve`);
+    } else {
+      vpsDirectRules.push(`DOMAIN,${h},🎯 全球直连`);
+    }
+  }
+
   const mediaTarget = isOracleOnly ? "🚀 节点选择" : "📺 流媒体";
   config["rules"] = [
+    ...vpsDirectRules,
     "RULE-SET,private,🎯 全球直连",
     "RULE-SET,lancidr,🎯 全球直连,no-resolve",
     "RULE-SET,reject,REJECT",

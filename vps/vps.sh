@@ -741,6 +741,7 @@ proxy-groups:
     proxies: [${all_names}]
 
 rules:
+  - IP-CIDR,${SERVER_IP}/32,DIRECT,no-resolve
   - GEOIP,LAN,DIRECT,no-resolve
   - GEOIP,CN,DIRECT,no-resolve
   - MATCH,🚀 节点选择
