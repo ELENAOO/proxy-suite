@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.5（sing-box 4 协议 + 智能调优 + 安全加固 + 聚合订阅，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.5.3（sing-box 4 协议 + 智能调优 + 安全加固 + 聚合订阅，快捷命令: sb）
 ├── clash-verge/
 │   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（极简 5 分组含 AI 防跳 IP + 机场完整分组 + 8 规则集）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + Chrome 统一指纹 + store-fake-ip）
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.5）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.5.3）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`）。
 - **4 协议常开 + 全链路 0-RTT + AnyTLS 官方填充抗特征 + 双栈 IPv6 晚高峰专线**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
@@ -61,11 +61,10 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   - **低扎堆 Reality SNI 自动优选**：新装及自动调优时自动优选支持 TLS 1.3 + H2 且握手最快的低扎堆域名；
   - **一键系统安全加固（菜单 `10` / `sb --harden`）**：自动配置 `fail2ban` 保护当前 SSH 端口、开启 Ubuntu 无人值守安全补丁（绝不更换内核）与 `systemd-journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
 - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）**：无需手动逐项设置，自动探测本机 CPU/内存、地区前缀、三网回程延迟、国际出口实测带宽与公网 IPv6 连通性，一键自动匹配最佳 BDP 缓冲档位、Hy2 Brutal 上下行带宽、端口跳跃与双栈配置（服务端核心配置无变化时跳过重启，SSH 连接零闪断）。
-- **一键拉取最新脚本并更新（菜单 `8` / `sb --self-update`）**：直接从 GitHub 拉取最新脚本（带防缓存参数）、语法校验并无损同步升级；更新官方 `sing-box` 内核独立为菜单 `9`。
-- **内置一键精准网络体检（菜单 `7` / `sb --check`）**：实时检测三网回程线路（电信/联通/移动）、延迟丢包、ChatGPT/Gemini/Claude/Netflix 原生解锁状态与单线程出口测速，并直接给出优化建议。
+- **一键拉取最新脚本并更新（菜单 `8` / `sb --self-update`）**：通过 `commits/main.atom` 实时获取最新 commit SHA 穿透 CDN 缓存拉取最新版，自动语法校验并无损同步升级；更新官方 `sing-box` 内核独立为菜单 `9`。
+- **内置一键精准网络体检（菜单 `7` / `sb --check`）**：实时检测三网回程线路（电信/联通/移动）、延迟丢包、Reality SNI 握手状态、ChatGPT/Gemini/Claude/Netflix 原生解锁状态与单线程出口测速，并直接给出优化建议。
 - **内置原生 WARP 分流解锁（菜单 `6`）**：基于 `sing-box` 原生 WireGuard Endpoint，支持**自定义追加分流域名**，未来购买廉价美国脏 IP VPS 时一键解锁 AI / Netflix / 任意站点。
-- **GitHub 一键自更新（菜单 `8` / `sb --self-update`）**：直接从本仓库拉取最新脚本、自动语法校验并无损升级生效。
-- **多设备一键聚合订阅**：内置轻量 Python3 私密 HTTP 订阅服务（32 位随机 Token），**1 个链接自动识别客户端**（Clash Verge Rev 下发 `clash.yaml` / 小火箭下发 Base64 + 扫码二维码）。
+- **多设备一键聚合订阅**：内置轻量 Python3 私密 HTTP 订阅服务（32 位随机 Token + `nginx` 响应头伪装），**1 个链接自动识别客户端**（Clash Verge Rev 下发 `clash.yaml` / 小火箭下发 Base64 + 扫码二维码）。
 - **一键安装 / 无损升级（FinalShell）**：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/sb && chmod +x /usr/local/bin/sb && sb --setup
@@ -78,6 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 - **扩展分流脚本**：将 [`clash-verge/Script.js`](clash-verge/Script.js) 写入客户端配置目录的 `profiles/Script.js`，并在订阅条目中关联 `script: Script`（保持 `enable_builtin_enhanced: true`）。
   - 纯自建节点时自动启用 **极简 5 分组**（`🚀 节点选择`、`🤖 AI 专用`、`🛡️ 稳定防跳IP`、`⚡ 自动测速`、`🎯 全球直连`），其中 `🤖 AI 专用` 默认绑定 **`🛡️ 稳定防跳IP`（`fallback`）**，防止 ChatGPT/Claude 因频繁跳 IP 触发风控；
   - 切换为多地区机场订阅时自动展开完整地区分组 + 流媒体分组；
+  - 自动将当前订阅中自建 VPS 的服务器 IPv4 / IPv6 设为直连（防 SSH 套娃绕代理，在 VPS 菜单里重启或修改 `sing-box` 时 FinalShell 永不断开）；
   - 挂载 8 个 `cdn.jsdelivr.net` 规则集（`reject` / `direct` / `private` / `cncidr` / `lancidr` / `ai` / `youtube` / `netflix`），每 24 小时自动更新，并精准拦截 YouTube 的 UDP 443 (QUIC) 抢跑；
 - **流畅度与指纹参数**：
   - 运行模式：`rule`
@@ -86,17 +86,28 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ### 3. 手机端（iPhone — Shadowrocket 小火箭）
 - **节点导入**：扫描 VPS 终端输出的聚合订阅二维码（或 `+ → Subscribe` 粘贴通用订阅链接）。
-- **分流配置**：导入 [`shadowrocket/MyRule.conf`](shadowrocket/MyRule.conf)，首页「全局路由」选择 **「配置」**。
-  - **策略设计**：采用 **「仅白名单海外软件走代理 + `FINAL,DIRECT`」**，确保银行 App、炒股软件、微信及所有国内软件 **100% 强制直连**；
+- **分流配置一键远程订阅**（在小火箭底部 **「配置」→ 右上角 `+`** 粘贴下载并设为「使用配置」，以后规则更新只需点一下「更新」即可自动同步）：
+  - **推荐（GitHub Raw 直链）**：`https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/shadowrocket/MyRule.conf`
+  - **备用（jsDelivr 加速直链）**：`https://cdn.jsdelivr.net/gh/ELENAOO/proxy-suite@main/shadowrocket/MyRule.conf`
+  - **策略设计**：采用 **「仅白名单海外软件走代理 + `FINAL,DIRECT`」**，确保银行 App、炒股软件、微信及所有国内软件 **100% 强制直连**；并内置 **`🛡️ 稳定防跳IP`（`fallback`）** 给 `🤖 AI 专用` 使用，防止 GPT / Claude 频繁跳 IP 触发验证。
   - 已内置代理覆盖：AI（OpenAI/ChatGPT、Claude/Anthropic、Gemini/AI Studio、Grok、Perplexity、Poe、Cursor）、X/Twitter、Telegram、Instagram、WhatsApp、YouTube、Google & Gmail。
-  - 推荐设置：延迟测试方法 `CONNECT`、开启 `UDP 转发`、关闭 `按需求连接`。
+  - 推荐设置：首页「全局路由」选 **「配置」**、延迟测试方法 `CONNECT`、开启 `UDP 转发`、关闭 `按需求连接`。
 
 ---
 
-## 新电脑快速同步指南
+## 新电脑 / 跨设备一键同步指南
 
-1. 克隆本仓库到目标电脑。
-2. 安装 **Clash Verge Rev**（内置 Mihomo 内核）并开启 **Service Mode + TUN（`mixed`）**。
-3. 在 Clash Verge Rev 中导入 VPS 通用聚合订阅链接。
-4. 将 `clash-verge/Script.js`、`clash-verge/Merge.yaml`、`clash-verge/dns_config.yaml` 同步至客户端配置目录并绑定 `Script`。
-5. 若由另一台电脑上的 AI Agent 接力优化，请先阅读 [`docs/AGENT_HANDOFF.md`](docs/AGENT_HANDOFF.md)。
+### 方式 A：直接交给新电脑上的 Antigravity（最省心）
+在另一台 Windows 或 MacBook 上打开 Antigravity，直接发这一句话即可让它全自动完成拉取与配置：
+> 请先阅读 `https://github.com/ELENAOO/proxy-suite`（尤其是 `docs/AGENT_HANDOFF.md`），帮我把仓库里最新的 Clash Verge Rev 分流策略（`Script.js`、`Merge.yaml`、`dns_config.yaml`）同步并配置到我这台电脑上，不要修改我现有的订阅链接。
+
+### 方式 B：终端 1 行命令手动一键同步（无需安装 Git）
+- **Windows (PowerShell)**：
+  ```powershell
+  $d="$env:APPDATA\io.github.clash-verge-rev.clash-verge-rev"; curl.exe --ssl-no-revoke -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/Script.js -o "$d\profiles\Script.js"; curl.exe --ssl-no-revoke -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/Merge.yaml -o "$d\profiles\Merge.yaml"; curl.exe --ssl-no-revoke -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/dns_config.yaml -o "$d\dns_config.yaml"; Write-Host "同步完成，请在 Clash Verge Rev 中点击刷新订阅！"
+  ```
+- **macOS (Terminal)**：
+  ```bash
+  d="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev" && curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/Script.js -o "$d/profiles/Script.js" && curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/Merge.yaml -o "$d/profiles/Merge.yaml" && curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/dns_config.yaml -o "$d/dns_config.yaml" && echo "同步完成，请在 Clash Verge Rev 中点击刷新订阅！"
+  ```
+- 首次在新电脑使用 Clash Verge Rev 时，确保已开启 **Service Mode + TUN（`mixed`）**，导入 VPS 聚合订阅后关联全局扩展脚本 `Script` 即可。

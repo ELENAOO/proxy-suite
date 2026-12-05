@@ -12,11 +12,15 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2.5 安全隐私稳定终极版完成（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
-   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征），全链路启用 **TCP Fast Open (TFO 0-RTT)** 与 TUIC `reduce_rtt`。
-   - **安全与隐私加固**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号）与 `ip_is_private`（防内网/云元数据探测）；服务端 DNS 升级为 `sing-box 1.12+` 原生加密 DoH（`1.1.1.1` / `8.8.8.8`）；低扎堆 Reality SNI 自动优选；新增 **菜单 `10` / `sb --harden`** 一键部署 `fail2ban` + 无人值守安全补丁 + `journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
-   - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）** + **菜单 `8` / `sb --self-update`** 直接一键防缓存拉取 GitHub 最新脚本，且通过 `config.json` 哈希比对避免无谓重载（FinalShell 零闪断）。
-   - 客户端全面升级：**极简 5 分组**新增 `🛡️ 稳定防跳IP`（`fallback`）保护 `🤖 AI 专用` 防风控；`Merge.yaml` 补齐 `unified-delay: true`、`find-process-mode: strict`、`store-fake-ip: true`，`Script.js` 自动节点级注入 `client-fingerprint: chrome`（兼容 Mihomo v1.19+）并精准拦截 YouTube UDP 443 QUIC 抢跑；iPhone `shadowrocket/MyRule.conf` 同步新增 `🛡️ 稳定防跳IP` 分组。
+1. **VPS 端重构与 v2.5.3 安全隐私稳定终极版完成（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征），全链路启用 **TCP Fast Open (TFO 0-RTT)** 与 TUIC `reduce_rtt`。
+   - **安全与隐私加固**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号）与 `ip_is_private`（防内网/云元数据探测）；服务端 DNS 升级为原生加密 DoH（`1.1.1.1` / `8.8.8.8`）；低扎堆 Reality SNI 自动优选（排除 `www.apple.com` 扎堆池，当前新加坡实测已优选 `addons.mozilla.org`）；新增 **菜单 `10` / `sb --harden`** 一键部署 `fail2ban` + 无人值守安全补丁 + `journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
+   - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）** + **菜单 `8` / `sb --self-update`** 通过 `commits/main.atom` 实时拉取最新 SHA 穿透 GitHub Raw 缓存；服务端 `config.json` 未变时自动跳过重载。
+   - **客户端全端升级**：
+     - Clash Verge Rev **极简 5 分组**新增 `🛡️ 稳定防跳IP`（`fallback`）保护 `🤖 AI 专用` 防风控；
+     - `Script.js` 自动从当前订阅提取自建 VPS 的服务器 IPv4/IPv6 加入直连规则（零硬编码敏感 IP，彻底杜绝重启 `sing-box` 时 FinalShell SSH 断连）；
+     - `Merge.yaml` 补齐 `unified-delay: true`、`find-process-mode: strict`、`store-fake-ip: true`，`Script.js` 自动节点级注入 `client-fingerprint: chrome`（兼容 Mihomo v1.19+）并精准拦截 YouTube UDP 443 QUIC 抢跑；
+     - iPhone `shadowrocket/MyRule.conf` 同步新增 `🛡️ 稳定防跳IP` 分组，支持通过 GitHub Raw / jsDelivr 远程链接在小火箭中一键拉取更新。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。
@@ -36,9 +40,8 @@
 ---
 
 ## 4. 后续可继续迭代的方向（Roadmap）
-- [ ] **同步到另外两台电脑**：在第二台 Windows 与 MacBook 上完成 Clash Verge Rev 的 `Script.js`、`Merge.yaml`、`dns_config.yaml` 与 `tun.stack: mixed` 同步（可编写跨平台一键同步脚本 `scripts/sync-clash-verge.ps1` 和 `scripts/sync-clash-verge.sh`）。
-- [ ] **VPS 端增强**：
-  - 如后续绑定了自有域名，可为 `vps-sub.service` 增加 HTTPS（TLS / Caddy 反代）加密订阅传输。
-  - 可在 `vps.sh` 中增加一键检测本地端口连通性、流量统计或定时备份 `/etc/vps-proxy/` 配置功能。
-  - 若未来需要支持 `AnyTLS` 或新增备用机场聚合，可在 `vps.sh` 与 `clash-verge/Script.js` 中扩展。
-- [ ] **Shadowrocket 规则维护**：按用户后续新增的海外 App（如 GitHub、TikTok、Spotify 等）在 `shadowrocket/MyRule.conf` 的 `FINAL,DIRECT` 上方按需增补 `RULE-SET` 或 `DOMAIN-SUFFIX`。
+- [ ] **同步到另外两台电脑**：在第二台 Windows 与 MacBook 上，直接按 `README.md` 同步 `Script.js`、`Merge.yaml`、`dns_config.yaml` 并确认开启 `Service Mode + TUN (stack: mixed)` 及 `enable_dns_settings: true`（注意：千万不要改动或删除用户现有订阅 URL）。
+- [ ] **VPS 端 Cloudflare 域名 + 真 TLS 证书 + HTTPS 订阅（用户已有托管在 Cloudflare 的域名）**：
+  - 在 `sb` 菜单新增一键绑定 Cloudflare 子域名（灰云仅 DNS）、通过 `acme.sh` + Cloudflare DNS API 自动签发/续签 Let's Encrypt 真证书，消除 Hy2/TUIC/AnyTLS 的 `skip-cert-verify`，并将 `vps-sub` 升级为 HTTPS 加密订阅。
+- [ ] **新增第二台廉价美国 VPS 时**：在新机运行 `README.md` 一键命令，随后执行 `sb` → 按 `5`（自动识别 `US` + 32MB BDP + 实测 Brutal）、按 `7`（体检 AI/Netflix 解锁，受限时按 `6` 开原生 WARP）、按 `10`（一键安全加固）。
+- [ ] **Shadowrocket 规则维护**：按用户后续新增的海外 App（如 GitHub、TikTok、Spotify 等）在 `shadowrocket/MyRule.conf` 的 `FINAL,DIRECT` 上方按需增补 `RULE-SET` 或 `DOMAIN-SUFFIX`，推送后用户只需在小火箭点一下远程配置「更新」即可同步。
