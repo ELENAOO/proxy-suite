@@ -1,5 +1,7 @@
 # Profile Enhancement Merge Template for Clash Verge
-
 tcp-concurrent: true
+unified-delay: true
+find-process-mode: strict
 profile:
   store-selected: true
+  store-fake-ip: true

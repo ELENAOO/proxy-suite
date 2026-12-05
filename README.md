@@ -26,10 +26,10 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.4（sing-box 4 协议 + 一键智能调优 + 聚合订阅，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.5（sing-box 4 协议 + 智能调优 + 安全加固 + 聚合订阅，快捷命令: sb）
 ├── clash-verge/
-│   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（极简 4 分组 + 机场完整分组 + 8 规则集）
-│   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + store-selected）
+│   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（极简 5 分组含 AI 防跳 IP + 机场完整分组 + 8 规则集）
+│   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + Chrome 统一指纹 + store-fake-ip）
 │   ├── dns_config.yaml                    # Fake-IP + 国内 DoH 加速 DNS 覆写模板
 │   └── config.tun.example.yaml            # TUN (stack: mixed) 核心参数参考
 └── shadowrocket/
@@ -40,9 +40,9 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.4）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.5）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`）。
-- **4 协议常开 + 全链路 0-RTT (TFO / reduce_rtt) + 双栈 IPv6 晚高峰专线**：
+- **4 协议常开 + 全链路 0-RTT + AnyTLS 官方填充抗特征 + 双栈 IPv6 晚高峰专线**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
   | :--- | :--- | :--- | :--- |
   | `SG-Reality-日常稳定` | VLESS + Reality + Vision (`TFO`) | TCP (IPv4) | 日常主力：AI（GPT/Claude/Gemini）、X、Gmail、网页 |
@@ -55,7 +55,13 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   - `< 512MB` 廉价小鸡自动限 8MB 缓冲防 OOM；`>= 512MB` 按亚洲 16MB / 欧美 32MB 动态调优（绝不更换第三方魔改内核）；
   - 防火墙支持 `ufw` / `firewalld` 以及裸 `iptables`/`ip6tables` 自动插队放行到第一条 `REJECT`/`DROP` 之前；
   - 支持 `SIGHUP` 热重载（改带宽/端口跳跃/WARP 规则不中断现有连接）与 `readline` 方向键菜单编辑。
-- **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）**：无需手动逐项设置，自动探测本机 CPU/内存、地区前缀、三网回程延迟、国际出口实测带宽与公网 IPv6 连通性，一键自动匹配最佳 BDP 缓冲档位、Hy2 Brutal 上下行带宽、端口跳跃与双栈配置并零断流热重载生效（同时保留手动高级微调子菜单）。
+- **安全、隐私与长期稳定加固（v2.5）**：
+  - **防封号与内网隔离**：`sing-box` 路由层原生拦截 `bittorrent`（防甲骨文 DMCA 版权封号）与 `ip_is_private`（防内网/云元数据探测）；
+  - **服务端加密 DoH**：使用 Cloudflare `1.1.1.1` / Google `8.8.8.8` DoH 替代机房明文 DNS；
+  - **低扎堆 Reality SNI 自动优选**：新装及自动调优时自动优选支持 TLS 1.3 + H2 且握手最快的低扎堆域名；
+  - **一键系统安全加固（菜单 `10` / `sb --harden`）**：自动配置 `fail2ban` 保护当前 SSH 端口、开启 Ubuntu 无人值守安全补丁（绝不更换内核）与 `systemd-journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
+- **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）**：无需手动逐项设置，自动探测本机 CPU/内存、地区前缀、三网回程延迟、国际出口实测带宽与公网 IPv6 连通性，一键自动匹配最佳 BDP 缓冲档位、Hy2 Brutal 上下行带宽、端口跳跃与双栈配置（服务端核心配置无变化时跳过重启，SSH 连接零闪断）。
+- **一键拉取最新脚本并更新（菜单 `8` / `sb --self-update`）**：直接从 GitHub 拉取最新脚本（带防缓存参数）、语法校验并无损同步升级；更新官方 `sing-box` 内核独立为菜单 `9`。
 - **内置一键精准网络体检（菜单 `7` / `sb --check`）**：实时检测三网回程线路（电信/联通/移动）、延迟丢包、ChatGPT/Gemini/Claude/Netflix 原生解锁状态与单线程出口测速，并直接给出优化建议。
 - **内置原生 WARP 分流解锁（菜单 `6`）**：基于 `sing-box` 原生 WireGuard Endpoint，支持**自定义追加分流域名**，未来购买廉价美国脏 IP VPS 时一键解锁 AI / Netflix / 任意站点。
 - **GitHub 一键自更新（菜单 `8` / `sb --self-update`）**：直接从本仓库拉取最新脚本、自动语法校验并无损升级生效。
@@ -70,14 +76,13 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ### 2. 电脑端（Windows / macOS — Clash Verge Rev）
 - **订阅导入**：直接粘贴 VPS 提供的通用聚合订阅链接。
 - **扩展分流脚本**：将 [`clash-verge/Script.js`](clash-verge/Script.js) 写入客户端配置目录的 `profiles/Script.js`，并在订阅条目中关联 `script: Script`（保持 `enable_builtin_enhanced: true`）。
-  - 纯自建节点时自动启用 **极简 4 分组**（`🚀 节点选择`、`🤖 AI 专用`、`⚡ 自动测速`、`🎯 全球直连`）；
+  - 纯自建节点时自动启用 **极简 5 分组**（`🚀 节点选择`、`🤖 AI 专用`、`🛡️ 稳定防跳IP`、`⚡ 自动测速`、`🎯 全球直连`），其中 `🤖 AI 专用` 默认绑定 **`🛡️ 稳定防跳IP`（`fallback`）**，防止 ChatGPT/Claude 因频繁跳 IP 触发风控；
   - 切换为多地区机场订阅时自动展开完整地区分组 + 流媒体分组；
-  - 挂载 8 个 `cdn.jsdelivr.net` 规则集（`reject` / `direct` / `private` / `cncidr` / `lancidr` / `ai` / `youtube` / `netflix`），每 24 小时自动更新。
-- **自动选优**：在 Clash Verge Rev 中将 `🚀 节点选择` 放在 **`⚡ 自动测速`** 上（已调优为 `interval: 120s`、`tolerance: 30ms`、`lazy: false`），每次刷新订阅或切换不同网络后会自动按连通延迟切至最优可用节点，无需手动测速。
-- **流畅度核心参数**：
+  - 挂载 8 个 `cdn.jsdelivr.net` 规则集（`reject` / `direct` / `private` / `cncidr` / `lancidr` / `ai` / `youtube` / `netflix`），每 24 小时自动更新，并精准拦截 YouTube 的 UDP 443 (QUIC) 抢跑；
+- **流畅度与指纹参数**：
   - 运行模式：`rule`
   - 服务模式（Service Mode）：已安装并启用 **TUN 模式**，`tun.stack: mixed`（关闭冗余系统代理）
-  - 开启 `tcp-concurrent: true`（[`clash-verge/Merge.yaml`](clash-verge/Merge.yaml)）与 `fake-ip` + 国内 DoH 加速（[`clash-verge/dns_config.yaml`](clash-verge/dns_config.yaml)）
+  - 开启 `tcp-concurrent: true`、`unified-delay: true`、`find-process-mode: strict`、`store-fake-ip: true`（[`clash-verge/Merge.yaml`](clash-verge/Merge.yaml)），节点级自动统一 `client-fingerprint: chrome`（兼容 Mihomo v1.19+），搭配 `fake-ip` + 国内 DoH 加速（[`clash-verge/dns_config.yaml`](clash-verge/dns_config.yaml)）
 
 ### 3. 手机端（iPhone — Shadowrocket 小火箭）
 - **节点导入**：扫描 VPS 终端输出的聚合订阅二维码（或 `+ → Subscribe` 粘贴通用订阅链接）。

@@ -1,10 +1,15 @@
-// Clash Verge Rev 全局扩展分流脚本（适配自建新加坡/甲骨文极简 4 分组 + 机场完整分组）
+// Clash Verge Rev 全局扩展分流脚本（适配自建单机极简 5 分组含 AI 防跳 IP + 机场完整分组）
 function main(config, profileName) {
   if (!config.proxies || config.proxies.length === 0) return config;
 
-  // 1. 过滤机场订阅中的非节点提示信息
+  // 1. 过滤机场订阅中的非节点提示信息，并为 TLS 协议节点统一注入 Chrome 浏览器指纹（兼容 Mihomo v1.19+）
   const infoRegex = /到期|剩余|流量|永久|重要提示|官网|\[国内\]/i;
   const validProxies = config.proxies.filter((p) => p && p.name && !infoRegex.test(p.name));
+  for (const p of validProxies) {
+    if (["vless", "vmess", "trojan", "anytls"].includes(p.type) && !p["client-fingerprint"]) {
+      p["client-fingerprint"] = "chrome";
+    }
+  }
   const allProxies = validProxies.map((p) => p.name);
   if (allProxies.length === 0) return config;
 
@@ -37,21 +42,34 @@ function main(config, profileName) {
     : filterByRegex(
         /新加坡|狮城|\bSG\b|Singapore|日本|\bJP\b|Japan|美国|\bUS\b|United States|台湾|\bTW\b|Taiwan/i
       );
+  // AI 稳定节点顺序：优先 IPv4 节点（避免 IPv4/IPv6 混跳触发 ChatGPT / Claude 风控），IPv6 作为兜底
+  const aiStableOrder = [
+    ...aiProxies.filter((n) => !/IPv6/i.test(n)),
+    ...aiProxies.filter((n) => /IPv6/i.test(n)),
+  ];
 
   // 2. 构建策略组
   let proxyGroups;
   if (isOracleOnly) {
-    // 自建主力极简 4 分组
+    // 自建主力极简 5 分组（含 AI 专用粘性防跳 IP 故障转移组）
     proxyGroups = [
       {
         name: "🚀 节点选择",
         type: "select",
-        proxies: ["⚡ 自动测速", ...allProxies, "DIRECT"],
+        proxies: ["⚡ 自动测速", "🛡️ 稳定防跳IP", ...allProxies, "DIRECT"],
       },
       {
         name: "🤖 AI 专用",
         type: "select",
-        proxies: ["⚡ 自动测速", ...allProxies],
+        proxies: ["🛡️ 稳定防跳IP", "⚡ 自动测速", ...aiStableOrder],
+      },
+      {
+        name: "🛡️ 稳定防跳IP",
+        type: "fallback",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 120,
+        lazy: false,
+        proxies: aiStableOrder,
       },
       {
         name: "⚡ 自动测速",
@@ -75,6 +93,7 @@ function main(config, profileName) {
         type: "select",
         proxies: [
           "⚡ 自动测速",
+          "🛡️ 稳定防跳IP",
           "🤖 AI 专用",
           "🇭🇰 香港节点",
           "🇸🇬 新加坡节点",
@@ -87,7 +106,15 @@ function main(config, profileName) {
       {
         name: "🤖 AI 专用",
         type: "select",
-        proxies: ["🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇯🇵 日本节点", ...aiProxies],
+        proxies: ["🛡️ 稳定防跳IP", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇯🇵 日本节点", ...aiStableOrder],
+      },
+      {
+        name: "🛡️ 稳定防跳IP",
+        type: "fallback",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 120,
+        lazy: false,
+        proxies: aiStableOrder,
       },
       {
         name: "📺 流媒体",
@@ -227,6 +254,7 @@ function main(config, profileName) {
     "RULE-SET,private,🎯 全球直连",
     "RULE-SET,lancidr,🎯 全球直连,no-resolve",
     "RULE-SET,reject,REJECT",
+    "AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,youtube)),REJECT",
     "RULE-SET,ai,🤖 AI 专用",
     `RULE-SET,youtube,${mediaTarget}`,
     `RULE-SET,netflix,${mediaTarget}`,

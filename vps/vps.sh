@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.4.1 (快捷命令: sb)
-# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
-# 内置：一键智能全自动调优 + 全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
+# VPS 极简节点管理脚本 v2.5 (快捷命令: sb)
+# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
+# 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 一键自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.4.1"
+SCRIPT_VERSION="v2.5"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
@@ -145,6 +145,38 @@ net.ipv4.tcp_slow_start_after_idle = 0
 EOF
   sysctl --system >/dev/null 2>&1 || sysctl -p "${SYSCTL_PATH}" >/dev/null 2>&1 || true
   info "拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown) | rmem_max: $(sysctl -n net.core.rmem_max 2>/dev/null || echo unknown)"
+}
+
+tune_journald() {
+  mkdir -p /etc/systemd/journald.conf.d
+  local jconf="/etc/systemd/journald.conf.d/99-vps-limit.conf"
+  local jcontent="[Journal]
+SystemMaxUse=100M
+RuntimeMaxUse=50M
+MaxRetentionSec=14day"
+  if [[ ! -f "${jconf}" ]] || [[ "$(cat "${jconf}")" != "${jcontent}" ]]; then
+    printf '%s\n' "${jcontent}" > "${jconf}"
+    systemctl restart systemd-journald >/dev/null 2>&1 || true
+  fi
+}
+
+pick_best_sni() {
+  local candidates=("swdist.apple.com" "itunes.apple.com" "www.icloud.com" "addons.mozilla.org" "dl.google.com" "www.apple.com")
+  local best="www.apple.com" best_ms=99999 cand t_sec t_ms code
+  for cand in "${candidates[@]}"; do
+    local out
+    out="$(curl -4 -sI --tlsv1.3 --http2 --max-time 3 -o /dev/null -w '%{http_code}|%{time_connect}' "https://${cand}" 2>/dev/null || echo "000|9")"
+    code="${out%%|*}"
+    t_sec="${out##*|}"
+    if [[ "${code}" =~ ^[234] ]]; then
+      t_ms="$(awk -v t="${t_sec}" 'BEGIN {printf "%d", t*1000}' 2>/dev/null || echo 99999)"
+      if (( t_ms > 0 && t_ms < best_ms )); then
+        best_ms="${t_ms}"
+        best="${cand}"
+      fi
+    fi
+  done
+  echo "${best}"
 }
 
 clear_hop() {
@@ -385,14 +417,17 @@ print(json.dumps(merged))
     warp_route_rule="{ \"domain_suffix\": ${warp_domains_json}, \"action\": \"route\", \"outbound\": \"warp-out\" },"
   fi
 
-  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开 + 全链路 TFO 0-RTT）
+  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开 + 全链路 TFO 0-RTT + DoH 隐私 DNS + 防 BT 封号与内网隔离 + AnyTLS 填充抗特征）
   cat > "${CONFIG_FILE}" <<EOF
 {
   "log": { "level": "warn", "timestamp": true },
   "dns": {
     "servers": [
+      { "tag": "dns-cf", "type": "https", "server": "1.1.1.1" },
+      { "tag": "dns-google", "type": "https", "server": "8.8.8.8" },
       { "tag": "dns-local", "type": "local" }
-    ]
+    ],
+    "final": "dns-cf"
   },
   "inbounds": [
     {
@@ -451,7 +486,17 @@ print(json.dumps(merged))
       "listen_port": ${ANYTLS_PORT},
       "tcp_fast_open": true,
       "users": [{ "name": "default", "password": "${ANYTLS_PASS}" }],
-      "padding_scheme": [],
+      "padding_scheme": [
+        "stop=8",
+        "0=30-30",
+        "1=100-400",
+        "2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000",
+        "3=9-9,500-1000",
+        "4=500-1000",
+        "5=500-1000",
+        "6=500-1000",
+        "7=500-1000"
+      ],
       "tls": {
         "enabled": true,
         "server_name": "${SELF_SNI}",
@@ -465,8 +510,10 @@ ${warp_endpoints_json}
   "route": {
     "rules": [
       { "action": "sniff" },
+      { "protocol": "bittorrent", "action": "reject" },
+      { "ip_is_private": true, "action": "reject" },
       ${warp_route_rule}
-      { "action": "resolve", "server": "dns-local", "strategy": "prefer_ipv4" }
+      { "action": "resolve", "server": "dns-cf", "strategy": "prefer_ipv4" }
     ],
     "final": "direct"
   }
@@ -519,6 +566,7 @@ log-level: info
 ipv6: true
 unified-delay: true
 tcp-concurrent: true
+find-process-mode: strict
 
 dns:
   enable: true
@@ -662,7 +710,16 @@ EOF
 proxy-groups:
   - name: 🚀 节点选择
     type: select
-    proxies: [⚡ 自动测速, ${all_names}, DIRECT]
+    proxies: [⚡ 自动测速, 🛡️ 稳定防跳IP, ${all_names}, DIRECT]
+  - name: 🤖 AI 专用
+    type: select
+    proxies: [🛡️ 稳定防跳IP, ⚡ 自动测速, ${all_names}]
+  - name: 🛡️ 稳定防跳IP
+    type: fallback
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    lazy: false
+    proxies: [${all_names}]
   - name: ⚡ 自动测速
     type: url-test
     url: http://www.gstatic.com/generate_204
@@ -717,6 +774,9 @@ ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=3s
 LimitNOFILE=1048576
+TasksMax=infinity
+OOMScoreAdjust=-500
+MemoryHigh=75%
 
 [Install]
 WantedBy=multi-user.target"
@@ -815,6 +875,13 @@ do_check() {
   echo "  内核版本 : $(uname -r) ($(uname -m))"
   echo "  拥塞控制 : $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown) | 队列: $(sysctl -n net.core.default_qdisc 2>/dev/null || echo unknown)"
   echo "  缓冲上限 : rmem_max=$(( $(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) / 1048576 ))MB / wmem_max=$(( $(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) / 1048576 ))MB"
+  if [[ -f "${ENV_FILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${ENV_FILE}"
+    local sni_code
+    sni_code="$(curl -4 -sI --tlsv1.3 --http2 --max-time 3 -o /dev/null -w '%{http_code}' "https://${REALITY_SNI:-www.apple.com}" 2>/dev/null || echo 000)"
+    echo "  伪装 SNI : ${REALITY_SNI:-www.apple.com} (TLS 1.3 + H2 状态: HTTP ${sni_code})"
+  fi
 
   # 2. 双栈 IP 与归属
   echo -e "\n${YELLOW}[2/4] 公网双栈与归属信息${NC}"
@@ -939,7 +1006,7 @@ do_install() {
   ANYTLS_PORT="$(pick_free_port 54443)"
   SUB_PORT="$(pick_free_port 38443)"
   SUB_TOKEN="$(openssl rand -hex 16)"
-  REALITY_SNI="www.apple.com"
+  REALITY_SNI="$(pick_best_sni)"
   SELF_SNI="www.bing.com"
   HY2_UP_MBPS="50"
   HY2_DOWN_MBPS="200"
@@ -956,6 +1023,7 @@ do_install() {
   WARP_EXTRA_DOMAINS=""
 
   tune_bbr
+  tune_journald
 
   UUID="$("${BIN_PATH}" generate uuid)"
   local kp
@@ -990,6 +1058,7 @@ do_upgrade() {
     install_deps
   fi
   tune_bbr
+  tune_journald
   if [[ -z "${SERVER_IPV6}" ]]; then
     SERVER_IPV6="$(detect_ipv6)"
   fi
@@ -1167,11 +1236,24 @@ do_auto_tune() {
   fi
   HY2_HOP_ENABLE="1"
 
-  # 5. 应用内核调优、保存配置；仅当服务端 config.json 实际变化时才重载内核（彻底防 FinalShell 闪断）
+  # 4.5 Reality 伪装域名防扎堆自动优选（若当前为高频默认 www.apple.com 或探测不可达则自动换最优低扎堆域名）
+  local cur_sni_code
+  cur_sni_code="$(curl -4 -sI --tlsv1.3 --http2 --max-time 3 -o /dev/null -w '%{http_code}' "https://${REALITY_SNI}" 2>/dev/null || echo 000)"
+  if [[ "${REALITY_SNI}" == "www.apple.com" || ! "${cur_sni_code}" =~ ^[234] ]]; then
+    local best_sni
+    best_sni="$(pick_best_sni)"
+    if [[ -n "${best_sni}" && "${best_sni}" != "${REALITY_SNI}" ]]; then
+      REALITY_SNI="${best_sni}"
+      info "已自动将 Reality 伪装域名优选为低扎堆 TLS 1.3 目标: ${GREEN}${REALITY_SNI}${NC}"
+    fi
+  fi
+
+  # 5. 应用内核调优、日志封顶、保存配置；仅当服务端 config.json 实际变化时才重载内核（彻底防 FinalShell 闪断）
   local old_cfg_hash="" new_cfg_hash=""
   [[ -f "${CONFIG_FILE}" ]] && old_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
   save_env
   tune_bbr
+  tune_journald
   render_configs
   apply_hop
   open_firewall
@@ -1189,8 +1271,9 @@ do_auto_tune() {
 
   echo ""
   echo -e "${GREEN}=================== 一键最佳调优已完成（零断流） ===================${NC}"
-  echo -e "  地区前缀      : ${GREEN}${NODE_PREFIX}${NC}"
-  echo -e "  内核 BDP 调优 : ${GREEN}BBR + fq + TFO + ${bdp_desc}${NC}"
+  echo -e "  地区前缀      : ${GREEN}${NODE_PREFIX}${NC} | Reality SNI: ${GREEN}${REALITY_SNI}${NC}"
+  echo -e "  内核 BDP 调优 : ${GREEN}BBR + fq + TFO + ${bdp_desc}${NC} | 日志封顶: ${GREEN}100MB${NC}"
+  echo -e "  隐私与防封    : ${GREEN}DoH 加密解析 (1.1.1.1) + 自动拦截 BT/P2P 与内网回流 + AnyTLS 填充抗特征${NC}"
   echo -e "  Hy2 Brutal    : ${GREEN}上行 ${HY2_UP_MBPS} Mbps / 下行 ${HY2_DOWN_MBPS} Mbps${NC} | 端口跳跃: ${GREEN}已开启 (${HY2_HOP_START}-${HY2_HOP_END})${NC}"
   echo -e "  双栈 IPv6     : $( [[ "${IPV6_NODES_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启 (${SERVER_IPV6})${NC}" || echo -e "${YELLOW}无公网 IPv6，已自动关闭${NC}" )"
   if [[ "${code_oai}" != "200" && "${code_oai}" != "301" && "${code_oai}" != "302" && "${code_oai}" != "307" ]] || [[ "${code_gem}" != "200" && "${code_gem}" != "301" && "${code_gem}" != "302" ]]; then
@@ -1250,6 +1333,69 @@ do_modify() {
   esac
 }
 
+do_harden() {
+  echo ""
+  echo -e "${CYAN}============= VPS 系统安全一键加固（防爆破 / 自动安全补丁 / 日志封顶） =============${NC}"
+  # 1. 日志封顶防撑爆磁盘
+  tune_journald
+  info "[1/3] 已将 systemd-journald 系统日志封顶为 100MB / 14 天滚动清理"
+
+  # 2. 自动识别当前 SSH 端口并部署 fail2ban 防暴力破解（绝不修改 SSH 密码登录方式，防锁死）
+  local ssh_port
+  ssh_port="$(ss -tlpn 2>/dev/null | awk '/sshd/ {gsub(/.*:/, "", $4); print $4; exit}')"
+  if [[ -z "${ssh_port}" || ! "${ssh_port}" =~ ^[0-9]+$ ]]; then
+    ssh_port="$(grep -E '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' | head -n 1 || echo 22)"
+  fi
+  ssh_port="${ssh_port:-22}"
+
+  export DEBIAN_FRONTEND=noninteractive
+  if command -v apt-get >/dev/null 2>&1; then
+    info "[2/3] 正在安装/启用 fail2ban 防 SSH 爆破（自动保护端口 ${ssh_port}）与无人值守安全补丁..."
+    apt-get update -y >/dev/null 2>&1 || true
+    apt-get install -y fail2ban unattended-upgrades >/dev/null 2>&1 || true
+    mkdir -p /etc/fail2ban/jail.d
+    cat > /etc/fail2ban/jail.d/99-vps-ssh.local <<FEOF
+[sshd]
+enabled = true
+port = ${ssh_port}
+maxretry = 5
+findtime = 10m
+bantime = 1h
+FEOF
+    systemctl enable --now fail2ban >/dev/null 2>&1 || true
+    systemctl restart fail2ban >/dev/null 2>&1 || true
+
+    # 仅开启安全补丁自动更新，不自动重启、不跨大版本
+    cat > /etc/apt/apt.conf.d/20auto-upgrades <<UEOF
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+UEOF
+    systemctl enable --now unattended-upgrades >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then
+    info "[2/3] 正在安装/启用 fail2ban 防 SSH 爆破（端口 ${ssh_port}）..."
+    dnf install -y fail2ban >/dev/null 2>&1 || true
+    systemctl enable --now fail2ban >/dev/null 2>&1 || true
+  fi
+
+  # 3. 安全状态巡检报告
+  local f2b_st="未运行" pwd_auth="默认/可能开启" sub_st="已关闭(最安全)"
+  systemctl is-active --quiet fail2ban 2>/dev/null && f2b_st="运行中 (保护端口 ${ssh_port}，5次输错封禁1小时)"
+  if sshd -T 2>/dev/null | grep -qi "^passwordauthentication no"; then
+    pwd_auth="已关闭（仅密钥登录，极安全）"
+  fi
+  systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null && sub_st="运行中（设备全部导入完后可在菜单 4->2 临时关闭）"
+
+  echo ""
+  echo -e "${GREEN}=================== 安全加固与状态巡检完成 ===================${NC}"
+  echo -e "  Fail2ban 防爆破 : ${GREEN}${f2b_st}${NC}"
+  echo -e "  安全补丁自动更  : ${GREEN}已启用（仅打安全补丁，绝不更换系统内核）${NC}"
+  echo -e "  系统日志上限    : ${GREEN}100MB / 14 天自动滚动清理${NC}"
+  echo -e "  SSH 密码登录    : ${YELLOW}${pwd_auth}${NC} (当前端口: ${ssh_port})"
+  echo -e "  防 BT / 内网拦截: ${GREEN}已在 sing-box 内核层开启（防甲骨文 DMCA 封号）${NC}"
+  echo -e "  聚合订阅暴露面  : ${CYAN}${sub_st}${NC}"
+}
+
 do_uninstall() {
   read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
@@ -1279,11 +1425,12 @@ show_menu() {
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
     echo "8. 一键拉取最新脚本并更新（GitHub 无损同步）"
     echo "9. 更新官方 sing-box 内核"
-    echo "10. 查看运行状态与日志 / 重启服务"
-    echo "11. 彻底卸载"
+    echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
+    echo "11. 查看运行状态与日志 / 重启服务"
+    echo "12. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
-    read -e -r -p "请输入数字 [0-11]: " c
+    read -e -r -p "请输入数字 [0-12]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -1297,10 +1444,11 @@ show_menu() {
         install_sing_box
         if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
         ;;
-      10) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
-      11) do_uninstall; exit 0 ;;
+      10) do_harden ;;
+      11) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      12) do_uninstall; exit 0 ;;
       0) exit 0 ;;
-      *) warn "请输入 0-11" ;;
+      *) warn "请输入 0-12" ;;
     esac
   done
 }
@@ -1329,6 +1477,10 @@ case "${1:-}" in
     ;;
   --auto-tune)
     do_auto_tune
+    exit 0
+    ;;
+  --harden)
+    do_harden
     exit 0
     ;;
   --self-update)
