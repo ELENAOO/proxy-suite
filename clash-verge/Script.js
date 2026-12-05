@@ -8,10 +8,18 @@ function main(config, profileName) {
   const allProxies = validProxies.map((p) => p.name);
   if (allProxies.length === 0) return config;
 
-  // 识别纯自建节点订阅（匹配“甲骨文”、“instance-”或 SG-Reality / SG-Hy2 / SG-TUIC）
-  const isOracleOnly = allProxies.every(
-    (name) => name.includes("甲骨文") || name.includes("instance-") || /^SG-(Reality|Hy2|TUIC)/i.test(name)
-  );
+  // 识别单地区纯自建节点订阅（SG/US/JP/HK 自建单机触发极简 4 分组；多地区混用则自动展开地区分组）
+  const hasSG = allProxies.some((n) => /新加坡|狮城|\bSG\b|Singapore/i.test(n));
+  const hasUS = allProxies.some((n) => /美国|\bUS\b|United States/i.test(n));
+  const isMultiRegion = hasSG && hasUS;
+  const isOracleOnly =
+    !isMultiRegion &&
+    allProxies.every(
+      (name) =>
+        name.includes("甲骨文") ||
+        name.includes("instance-") ||
+        /^(SG|US|JP|HK)-(Reality|Hy2|TUIC)/i.test(name)
+    );
 
   // 按地区精确归类（避免“新西兰”误匹配进新加坡）
   const filterByRegex = (regex) => {

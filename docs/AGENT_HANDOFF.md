@@ -12,10 +12,12 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构完成（`vps/vps.sh`）**：
-   - 安装官方 `SagerNet/sing-box` 单核，配置 `SG-Reality-日常稳定`（TCP）、`SG-Hy2-视频极速`（UDP + `20000-29999` 端口跳跃 + 重启自恢复）、`SG-TUIC-秒开备用`（UDP BBR + 0-RTT）。
-   - 开启 Linux BBR + `fq` + 16MB TCP/UDP 缓冲区调优（`/etc/sysctl.d/99-vps-bbr.conf`）。
-   - 内置 Python3 私密聚合订阅服务（`vps-sub.service`），按 `User-Agent` 自动区分下发 `clash.yaml` 或 Base64 订阅，支持终端输出 `vps` 快捷管理菜单与小火箭一键扫码二维码。
+1. **VPS 端重构与 v2 性能升级完成（`vps/vps.sh`）**：
+   - 官方 `SagerNet/sing-box` 单核 + `prefer_ipv4` 现代路由解析（`dns-local` + `action: resolve`）。
+   - Hysteria2 开启 **Brutal 抗丢包带宽参数**（默认 `50/200 Mbps`，菜单可调）+ `20000-29999` UDP 端口跳跃（重启自恢复）+ 可选 `salamander` 混淆。
+   - 自动检测公网 IPv6，自动生成 **IPv6 晚高峰专属节点**（`${PREFIX}-Reality-IPv6晚高峰`、`${PREFIX}-Hy2-IPv6极速`）。
+   - 新增 **原生 WARP 分流解锁**（`sing-box` `endpoints.wireguard`，菜单 `6`，默认关闭，供未来廉价美国脏 IP VPS 一键解锁 GPT/Gemini/Netflix）。
+   - 支持 `--setup` / `--upgrade` 无损升级（保留已有密钥、端口与订阅链接，更新后四端直接点「更新订阅」即可生效）与自定义地区前缀（`SG` / `US`）。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

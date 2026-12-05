@@ -28,19 +28,32 @@
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh)）
-- **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（支持 `amd64` / `arm64`，已适配甲骨文云 Ubuntu ARM 实例）。
-- **3 协议黄金组合**：
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2）
+- **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（支持 `amd64` / `arm64`，已适配甲骨文云 Ubuntu ARM 实例与常规美西低价 VPS）。
+- **核心节点组合（默认开启双栈 IPv6 晚高峰专线 + Hysteria2 Brutal 抗丢包）**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
   | :--- | :--- | :--- | :--- |
-  | `SG-Reality-日常稳定` | VLESS + Reality + Vision | TCP | 日常主力：AI（GPT/Claude/Gemini）、X、Gmail、网页、晚高峰稳连 |
-  | `SG-Hy2-视频极速` | Hysteria2（含 UDP 端口跳跃） | UDP / QUIC | 看视频主力：Telegram 大视频、YouTube 4K、弱网抗丢包 |
-  | `SG-TUIC-秒开备用` | TUIC v5（BBR + 0-RTT） | UDP / QUIC | 低延迟交互与高速备胎 |
-- **内核网络提速**：自动配置 BBR + `fq` 队列 + 16MB TCP/UDP 缓冲区，并通过 systemd `ExecStartPre` 保证重启后自动恢复 Hysteria2 端口跳跃规则。
+  | `SG-Reality-日常稳定` | VLESS + Reality + Vision | TCP (IPv4) | 日常主力：AI（GPT/Claude/Gemini）、X、Gmail、网页 |
+  | `SG-Hy2-视频极速` | Hysteria2（**Brutal 50/200 Mbps** + 端口跳跃 + 可选 Salamander 混淆） | UDP / QUIC (IPv4) | 看视频主力：Telegram 大视频、YouTube 4K、晚高峰抗丢包与烂线路提速 |
+  | `SG-TUIC-秒开备用` | TUIC v5（BBR + 0-RTT） | UDP / QUIC (IPv4) | 低延迟交互与高速备胎 |
+  | `SG-Reality-IPv6晚高峰` | VLESS + Reality + Vision | TCP (IPv6) | 晚高峰专线：当本地宽带有原生 IPv6 时避开拥堵的 IPv4 出口 |
+  | `SG-Hy2-IPv6极速` | Hysteria2（Brutal + IPv6 端口跳跃） | UDP / QUIC (IPv6) | 晚高峰双栈极限看视频通道 |
+- **内核网络提速**：自动配置 BBR + `fq` 队列 + 16MB TCP/UDP 缓冲区，systemd `ExecStartPre` 保证重启自动恢复端口跳跃。
+- **内置原生 WARP 分流解锁（菜单 `6`）**：基于 `sing-box` 原生 WireGuard Endpoint（不装独立客户端、不改 VPS 路由），未来购买廉价美国脏 IP VPS 时可一键解锁 ChatGPT / Gemini / Claude / Netflix。
 - **多设备一键聚合订阅**：内置轻量 Python3 私密 HTTP 订阅服务（32 位随机 Token），**1 个链接自动识别客户端**：
   - Clash Verge Rev / Mihomo / Stash → 自动下发 `clash.yaml`
   - Shadowrocket → 自动下发 Base64 订阅（并提供 1 个聚合订阅二维码扫码导入）
-- **日常管理**：SSH 登录 VPS 后随时输入 `vps` 打开纯数字中文菜单。
+- **一键安装 / 无损升级（FinalShell）**：
+  - 若当前仓库为 **Private 私有仓库**，在 VPS 上需携带只读 GitHub Token 拉取：
+    ```bash
+    curl -fsSL -H "Authorization: Bearer <你的GitHub_PAT>" https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
+    ```
+  - 若将本仓库（已 100% 脱敏，无任何密钥）改为 **Public**，可直接使用零 Token 一键命令：
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup
+    ```
+  - `--setup` 会**自动判断**：新机器执行全自动安装；已有旧部署的机器自动执行**无损升级**（保留原有端口、密钥与订阅 URL，升级完各设备直接点「更新订阅」即可生效）。
+- **日常管理**：SSH 登录 VPS 后随时输入 `vps` 打开纯数字中文菜单（支持自定义地区前缀如 `SG` / `US`）。
 
 ### 2. 电脑端（Windows / macOS — Clash Verge Rev）
 - **订阅导入**：直接粘贴 VPS 提供的通用聚合订阅链接。
