@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.5.3 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.6 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
-# 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新 + 聚合订阅
+# 内置：Cloudflare域名真TLS证书与HTTPS订阅 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.5.3"
+SCRIPT_VERSION="v2.6"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -28,6 +28,8 @@ SUB_FILE="${BASE_DIR}/sub.txt"
 SUB_PY="${BASE_DIR}/sub_server.py"
 CERT_FILE="${BASE_DIR}/cert.pem"
 KEY_FILE="${BASE_DIR}/key.pem"
+TLS_CERT_FILE="${BASE_DIR}/fullchain.pem"
+TLS_KEY_FILE="${BASE_DIR}/privkey.pem"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 info() { echo -e "${GREEN}[INFO]${NC} $*"; }
@@ -272,6 +274,7 @@ ensure_v2_defaults() {
   WARP_RESERVED="${WARP_RESERVED:-[0, 0, 0]}"
   WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.192.1}"
   WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS:-}"
+  TLS_DOMAIN="${TLS_DOMAIN:-}"
 }
 
 save_env() {
@@ -302,6 +305,7 @@ TUIC_PASS="${TUIC_PASS}"
 ANYTLS_PORT="${ANYTLS_PORT}"
 ANYTLS_PASS="${ANYTLS_PASS}"
 SELF_SNI="${SELF_SNI}"
+TLS_DOMAIN="${TLS_DOMAIN}"
 SUB_PORT="${SUB_PORT}"
 SUB_TOKEN="${SUB_TOKEN}"
 WARP_ENABLE="${WARP_ENABLE}"
@@ -324,11 +328,24 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import http.server, os, sys
+import http.server, os, ssl, sys
 
 PORT = int(sys.argv[1])
 TOKEN = sys.argv[2]
 BASE = "/etc/vps-proxy"
+FULLCHAIN = os.path.join(BASE, "fullchain.pem")
+PRIVKEY = os.path.join(BASE, "privkey.pem")
+ENV_FILE = os.path.join(BASE, "env")
+
+def has_real_tls():
+    domain = ""
+    if os.path.isfile(ENV_FILE):
+        with open(ENV_FILE, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("TLS_DOMAIN="):
+                    domain = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+    return bool(domain) and os.path.isfile(FULLCHAIN) and os.path.isfile(PRIVKEY) and os.path.getsize(FULLCHAIN) > 0
 
 class SubHandler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
@@ -371,12 +388,32 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 if __name__ == "__main__":
-    http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SubHandler).serve_forever()
+    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SubHandler)
+    if has_real_tls():
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=FULLCHAIN, keyfile=PRIVKEY)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd.serve_forever()
 PYEOF
   chmod 755 "${SUB_PY}"
 }
 
 render_configs() {
+  # 0. 判断是否已启用真实域名 TLS 证书（Let's Encrypt）
+  local use_real_tls="0" active_cert="${CERT_FILE}" active_key="${KEY_FILE}" active_sni="${SELF_SNI}"
+  local client_host="${SERVER_IP}" clash_skip_verify="true" sr_insecure_q="insecure=1&" sr_tuic_insecure_q="&allow_insecure=1" sr_any_insecure_q="&insecure=1"
+  if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
+    use_real_tls="1"
+    active_cert="${TLS_CERT_FILE}"
+    active_key="${TLS_KEY_FILE}"
+    active_sni="${TLS_DOMAIN}"
+    client_host="${TLS_DOMAIN}"
+    clash_skip_verify="false"
+    sr_insecure_q=""
+    sr_tuic_insecure_q=""
+    sr_any_insecure_q=""
+  fi
+
   # 1. Hysteria2 可选 Salamander 混淆
   local hy2_obfs_json=""
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
@@ -463,8 +500,8 @@ print(json.dumps(merged))
       "tls": {
         "enabled": true,
         "alpn": ["h3"],
-        "certificate_path": "${CERT_FILE}",
-        "key_path": "${KEY_FILE}"
+        "certificate_path": "${active_cert}",
+        "key_path": "${active_key}"
       }
     },
     {
@@ -478,8 +515,8 @@ print(json.dumps(merged))
       "tls": {
         "enabled": true,
         "alpn": ["h3"],
-        "certificate_path": "${CERT_FILE}",
-        "key_path": "${KEY_FILE}"
+        "certificate_path": "${active_cert}",
+        "key_path": "${active_key}"
       }
     },
     {
@@ -502,9 +539,9 @@ print(json.dumps(merged))
       ],
       "tls": {
         "enabled": true,
-        "server_name": "${SELF_SNI}",
-        "certificate_path": "${CERT_FILE}",
-        "key_path": "${KEY_FILE}"
+        "server_name": "${active_sni}",
+        "certificate_path": "${active_cert}",
+        "key_path": "${active_key}"
       }
     }
   ],
@@ -551,12 +588,12 @@ EOF
   fi
   local bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
 
-  # 5. Shadowrocket 链接与 Base64 订阅（全链路开启 tfo=1 / reduce_rtt=1）
+  # 5. Shadowrocket 链接与 Base64 订阅（全链路开启 tfo=1 / reduce_rtt=1；绑定真证书后自动取消 insecure）
   cat > "${LINKS_FILE}" <<EOF
-vless://${UUID}@${SERVER_IP}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
-hysteria2://${HY2_PASS}@${SERVER_IP}:${HY2_PORT}?insecure=1&sni=${SELF_SNI}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
-tuic://${UUID}:${TUIC_PASS}@${SERVER_IP}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${SELF_SNI}&udp_relay_mode=native&reduce_rtt=1&allow_insecure=1#$(urlencode "${n_tuic}")
-anytls://${ANYTLS_PASS}@${SERVER_IP}:${ANYTLS_PORT}/?sni=${SELF_SNI}&insecure=1&tfo=1#$(urlencode "${n_anytls}")
+vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
+hysteria2://${HY2_PASS}@${client_host}:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
+tuic://${UUID}:${TUIC_PASS}@${client_host}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${active_sni}&udp_relay_mode=native&reduce_rtt=1${sr_tuic_insecure_q}#$(urlencode "${n_tuic}")
+anytls://${ANYTLS_PASS}@${client_host}:${ANYTLS_PORT}/?sni=${active_sni}${sr_any_insecure_q}&tfo=1#$(urlencode "${n_anytls}")
 EOF
 
   local has_v6="0"
@@ -564,7 +601,7 @@ EOF
     has_v6="1"
     cat >> "${LINKS_FILE}" <<EOF
 vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless_v6}")
-hysteria2://${HY2_PASS}@[${SERVER_IPV6}]:${HY2_PORT}?insecure=1&sni=${SELF_SNI}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2_v6}")
+hysteria2://${HY2_PASS}@[${SERVER_IPV6}]:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2_v6}")
 EOF
   fi
   base64 -w 0 "${LINKS_FILE}" > "${SUB_FILE}" 2>/dev/null || base64 "${LINKS_FILE}" | tr -d '\n' > "${SUB_FILE}"
@@ -609,7 +646,7 @@ dns:
 proxies:
   - name: ${n_vless}
     type: vless
-    server: ${SERVER_IP}
+    server: ${client_host}
     port: ${VLESS_PORT}
     uuid: ${UUID}
     network: tcp
@@ -625,7 +662,7 @@ proxies:
 
   - name: ${n_hy2}
     type: hysteria2
-    server: ${SERVER_IP}
+    server: ${client_host}
     port: ${HY2_PORT}
 EOF
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
@@ -641,13 +678,13 @@ EOF
     echo "    obfs-password: ${HY2_OBFS_PASS}" >> "${CLASH_FILE}"
   fi
   cat >> "${CLASH_FILE}" <<EOF
-    sni: ${SELF_SNI}
-    skip-cert-verify: true
+    sni: ${active_sni}
+    skip-cert-verify: ${clash_skip_verify}
     alpn: [h3]
 
   - name: ${n_tuic}
     type: tuic
-    server: ${SERVER_IP}
+    server: ${client_host}
     port: ${TUIC_PORT}
     uuid: ${UUID}
     password: ${TUIC_PASS}
@@ -655,12 +692,12 @@ EOF
     reduce-rtt: true
     udp-relay-mode: native
     congestion-controller: bbr
-    sni: ${SELF_SNI}
-    skip-cert-verify: true
+    sni: ${active_sni}
+    skip-cert-verify: ${clash_skip_verify}
 
   - name: ${n_anytls}
     type: anytls
-    server: ${SERVER_IP}
+    server: ${client_host}
     port: ${ANYTLS_PORT}
     password: ${ANYTLS_PASS}
     client-fingerprint: chrome
@@ -668,8 +705,8 @@ EOF
     tfo: true
     idle-session-check-interval: 30
     idle-session-timeout: 30
-    sni: ${SELF_SNI}
-    skip-cert-verify: true
+    sni: ${active_sni}
+    skip-cert-verify: ${clash_skip_verify}
 EOF
 
   local all_names="${n_vless}, ${n_hy2}, ${n_tuic}, ${n_anytls}"
@@ -711,8 +748,8 @@ EOF
       echo "    obfs-password: ${HY2_OBFS_PASS}" >> "${CLASH_FILE}"
     fi
     cat >> "${CLASH_FILE}" <<EOF
-    sni: ${SELF_SNI}
-    skip-cert-verify: true
+    sni: ${active_sni}
+    skip-cert-verify: ${clash_skip_verify}
     alpn: [h3]
 EOF
   fi
@@ -833,7 +870,14 @@ WantedBy=multi-user.target"
 
 show_nodes() {
   load_env || return 1
-  local sub_auto="http://${SERVER_IP}:${SUB_PORT}/${SUB_TOKEN}"
+  local sub_scheme="http" sub_host="${SERVER_IP}" tls_status="${YELLOW}自签模式 (无域名)${NC}" active_sni="${SELF_SNI}"
+  if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
+    sub_scheme="https"
+    sub_host="${TLS_DOMAIN}"
+    tls_status="${GREEN}真证书已启用 (${TLS_DOMAIN} | HTTPS 加密订阅 + 严格验签)${NC}"
+    active_sni="${TLS_DOMAIN}"
+  fi
+  local sub_auto="${sub_scheme}://${sub_host}:${SUB_PORT}/${SUB_TOKEN}"
   local sub_clash="${sub_auto}/clash.yaml"
   local sub_sr="${sub_auto}/sub.txt"
   local sr_qr="sub://$(printf '%s' "${sub_sr}" | base64 -w 0 2>/dev/null || printf '%s' "${sub_sr}" | base64 | tr -d '\n')#${NODE_PREFIX}-VPS"
@@ -846,6 +890,7 @@ show_nodes() {
   echo -e "  小火箭专用: ${sub_sr}"
   echo ""
   echo -e "${CYAN}------------------------- 节点与提速参数 -------------------------${NC}"
+  echo -e "TLS 域名真证书  : ${tls_status}"
   echo -e "地区 / BDP 档位 : ${GREEN}${NODE_PREFIX}${NC} / ${GREEN}${BDP_PROFILE}${NC} | IPv4: ${GREEN}${SERVER_IP}${NC}"
   if [[ "${IPV6_NODES_ENABLE}" == "1" && -n "${SERVER_IPV6}" ]]; then
     echo -e "IPv6 晚高峰通道 : ${GREEN}已开启${NC} (${SERVER_IPV6})"
@@ -855,7 +900,7 @@ show_nodes() {
   echo -e "1) ${NODE_PREFIX}-Reality-日常稳定 : TCP ${GREEN}${VLESS_PORT}${NC} (SNI: ${REALITY_SNI})"
   echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
   echo -e "3) ${NODE_PREFIX}-TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
-  echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${SELF_SNI})"
+  echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${active_sni})"
   if [[ "${WARP_ENABLE}" == "1" ]]; then
     echo -e "WARP AI/流媒体解锁: ${GREEN}已开启${NC} (Endpoint: ${WARP_ENDPOINT}:2408)"
   else
@@ -1030,6 +1075,7 @@ do_install() {
   SUB_TOKEN="$(openssl rand -hex 16)"
   REALITY_SNI="$(pick_best_sni)"
   SELF_SNI="www.bing.com"
+  TLS_DOMAIN=""
   HY2_UP_MBPS="50"
   HY2_DOWN_MBPS="200"
   HY2_OBFS_ENABLE="0"
@@ -1418,6 +1464,99 @@ UEOF
   echo -e "  聚合订阅暴露面  : ${CYAN}${sub_st}${NC}"
 }
 
+do_domain_tls() {
+  load_env || return 1
+  local acme_bin="/root/.acme.sh/acme.sh"
+  echo ""
+  echo -e "${CYAN}--- 绑定域名与真 TLS 证书（Cloudflare DNS-01 自动签发/续签 + HTTPS 订阅）---${NC}"
+  if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
+    local expire_date
+    expire_date="$(openssl x509 -enddate -noout -in "${TLS_CERT_FILE}" 2>/dev/null | cut -d'=' -f2 || echo unknown)"
+    echo -e "当前状态: ${GREEN}已启用真证书${NC} | 域名: ${GREEN}${TLS_DOMAIN}${NC} | 到期: ${expire_date}"
+  else
+    echo -e "当前状态: ${YELLOW}未绑定域名（当前为自签证书 + HTTP 订阅）${NC}"
+  fi
+  echo "1. 一键绑定 Cloudflare 子域名并签发 Let's Encrypt 真证书（自动升级 HTTPS 订阅）"
+  echo "2. 解绑域名，恢复无域名自签模式"
+  echo "3. 查看当前证书到期时间与 acme.sh 自动续签任务"
+  echo "0. 返回"
+  read -e -r -p "请选择 [0-3]: " dc
+  case "${dc}" in
+    1)
+      local domain cf_token
+      read -e -r -p "请输入已解析到本机的子域名（如 sg.example.com，CF 需关小黄云）[${TLS_DOMAIN}]: " domain
+      domain="${domain:-${TLS_DOMAIN}}"
+      domain="$(echo "${domain}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+      [[ -n "${domain}" && "${domain}" == *.* ]] || { err "域名格式无效"; return 1; }
+      read -e -r -p "请输入 Cloudflare 最小权限 DNS API Token (CF_Token): " cf_token
+      cf_token="$(echo "${cf_token}" | tr -d '[:space:]')"
+      [[ -n "${cf_token}" ]] || { err "CF_Token 不能为空"; return 1; }
+
+      # 确保 cron 已安装以支持 60 天静默自动续签
+      if ! command -v crontab >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get install -y cron >/dev/null 2>&1 || true
+        systemctl enable --now cron >/dev/null 2>&1 || true
+      fi
+
+      if [[ ! -x "${acme_bin}" ]]; then
+        info "正在安装轻量 acme.sh（纯 Shell，零内存常驻）..."
+        curl -fsSL https://get.acme.sh | sh -s "email=admin@${domain}" >/dev/null
+      fi
+      "${acme_bin}" --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+
+      info "正在通过 Cloudflare DNS-01 申请 ${domain} 的 ECC-256 真证书（约需 20~40 秒，无需开放 80 端口）..."
+      if ! CF_Token="${cf_token}" "${acme_bin}" --issue --dns dns_cf -d "${domain}" --keylength ec-256 --server letsencrypt --force; then
+        err "证书签发失败，请检查子域名是否属于该 API Token 授权的域名区域，或稍后重试"
+        return 1
+      fi
+
+      mkdir -p "${BASE_DIR}"
+      "${acme_bin}" --install-cert -d "${domain}" --ecc \
+        --fullchain-file "${TLS_CERT_FILE}" \
+        --key-file "${TLS_KEY_FILE}" \
+        --reloadcmd "chmod 600 ${TLS_KEY_FILE} && systemctl reload ${SERVICE_NAME} && systemctl restart ${SUB_SERVICE_NAME}"
+      chmod 600 "${TLS_KEY_FILE}"
+
+      TLS_DOMAIN="${domain}"
+      save_env
+      write_sub_server
+      render_configs
+      reload_sing_box
+      systemctl restart "${SUB_SERVICE_NAME}"
+      sleep 1
+
+      if curl -fsSL --max-time 6 -o /dev/null "https://${TLS_DOMAIN}:${SUB_PORT}/${SUB_TOKEN}" 2>/dev/null; then
+        info "HTTPS 真证书验证 100% 通过！（已彻底取消 skip-cert-verify，且每 60 天自动续签）"
+      else
+        warn "证书已签发生效；若刚新建 DNS 解析，请等 1 分钟 DNS 全球生效后再刷新客户端"
+      fi
+      echo -e "${YELLOW}[重要提示] 聚合订阅已升级为 HTTPS，请将电脑 Clash Verge Rev 的订阅链接更新为下方新 https:// 链接，iPhone 小火箭直接扫下方新二维码即可！${NC}"
+      show_nodes
+      ;;
+    2)
+      TLS_DOMAIN=""
+      save_env
+      write_sub_server
+      render_configs
+      reload_sing_box
+      systemctl restart "${SUB_SERVICE_NAME}"
+      info "已解绑域名并恢复无域名自签模式（HTTP 订阅）"
+      show_nodes
+      ;;
+    3)
+      if [[ -s "${TLS_CERT_FILE}" ]]; then
+        openssl x509 -subject -issuer -dates -noout -in "${TLS_CERT_FILE}" || true
+      else
+        warn "当前未安装域名真证书"
+      fi
+      echo "--- 定时自动续签任务 ---"
+      crontab -l 2>/dev/null | grep -i acme || echo "未检测到 cron 任务"
+      ;;
+    *) ;;
+  esac
+}
+
 do_uninstall() {
   read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
@@ -1448,11 +1587,12 @@ show_menu() {
     echo "8. 一键拉取最新脚本并更新（GitHub 无损同步）"
     echo "9. 更新官方 sing-box 内核"
     echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
-    echo "11. 查看运行状态与日志 / 重启服务"
-    echo "12. 彻底卸载"
+    echo "11. 绑定域名与真 TLS 证书（Cloudflare 自动签发/续签 + HTTPS 订阅）"
+    echo "12. 查看运行状态与日志 / 重启服务"
+    echo "13. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
-    read -e -r -p "请输入数字 [0-12]: " c
+    read -e -r -p "请输入数字 [0-13]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -1467,10 +1607,11 @@ show_menu() {
         if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
         ;;
       10) do_harden ;;
-      11) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
-      12) do_uninstall; exit 0 ;;
+      11) do_domain_tls ;;
+      12) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      13) do_uninstall; exit 0 ;;
       0) exit 0 ;;
-      *) warn "请输入 0-12" ;;
+      *) warn "请输入 0-13" ;;
     esac
   done
 }
@@ -1503,6 +1644,10 @@ case "${1:-}" in
     ;;
   --harden)
     do_harden
+    exit 0
+    ;;
+  --bind-domain)
+    do_domain_tls
     exit 0
     ;;
   --self-update)
