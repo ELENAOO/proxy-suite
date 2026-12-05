@@ -12,12 +12,12 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2.3 工程打磨完成（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+1. **VPS 端重构与 v2.4 工程打磨完成（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
    - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS`），全链路启用 **TCP Fast Open (TFO 0-RTT)** 与 TUIC `reduce_rtt`，通过 `releases.atom` 优先拉取稳定版防 GitHub API 限流。
-   - Hysteria2 开启 **Brutal 抗丢包带宽参数**（默认 `50/200 Mbps`，菜单可调）+ `20000-29999` UDP 端口跳跃（重启自恢复）+ 可选 `salamander` 混淆。
-   - **内存自适应 BDP 调优**（`<512MB` 限 8MB 防 OOM，大内存机按 `asia` 16MB / `us` 32MB，不替换官方内核）+ 裸 `iptables`/`ip6tables` 自动插队放行到 `REJECT`/`DROP` 之前 + `SIGHUP` 热重载零断流 + `readline` 方向键菜单。
+   - Hysteria2 开启 **Brutal 抗丢包带宽参数** + `20000-29999` UDP 端口跳跃（重启自恢复）+ 可选 `salamander` 混淆。
+   - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）**：自动探测本机硬件（CPU/内存）、地区前缀、三网延迟、真实出口带宽与公网 IPv6 连通性，全自动配置最佳 BDP / Hy2 Brutal / 双栈参数并 SIGHUP 热重载零断流（原逐项修改折叠至高级子菜单）。
+   - **内存自适应 BDP 调优**（`<512MB` 限 8MB 防 OOM，大内存机按 `asia` 16MB / `us` 32MB，不替换官方内核）+ 裸 `iptables`/`ip6tables` 自动插队放行到 `REJECT`/`DROP` 之前 + `SIGHUP` 热重载零断流 + `readline` 方向键菜单 + 聚合订阅服务 `nginx` 响应头伪装。
    - 自动检测公网 IPv6 生成 **IPv6 晚高峰专属节点**，内置 **一键网络体检（菜单 `7` / `sb --check`）**、**原生 WARP 解锁（支持自定义域名，菜单 `6`）** 与 **GitHub 一键自更新（菜单 `8` / `sb --self-update`）**；升级时自动清理旧 `/usr/local/bin/vps`。
-   - 新增跨平台客户端真速选优脚本 **`scripts/best-node.ps1`**（Windows）与 **`scripts/best-node.sh`**（macOS/Linux），可按当前网络环境实测每个节点的真实下载吞吐 (Mbps) 与延迟并一键切换至最优节点。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

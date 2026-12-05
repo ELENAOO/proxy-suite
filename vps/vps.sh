@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.3 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.4 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
-# 内置：全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
+# 内置：一键智能全自动调优 + 全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.3"
+SCRIPT_VERSION="v2.4"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
@@ -297,6 +297,9 @@ TOKEN = sys.argv[2]
 BASE = "/etc/vps-proxy"
 
 class SubHandler(http.server.BaseHTTPRequestHandler):
+    server_version = "nginx"
+    sys_version = ""
+
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/")
         ua = (self.headers.get("User-Agent") or "").lower()
@@ -314,8 +317,12 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
             else:
                 target = os.path.join(BASE, "sub.txt")
         if not target or not os.path.isfile(target):
+            body = b"<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx</center></body></html>"
             self.send_response(404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
             return
         with open(target, "rb") as f:
             data = f.read()
@@ -1068,7 +1075,110 @@ do_sub_manage() {
   esac
 }
 
-do_modify() {
+do_auto_tune() {
+  load_env || return 1
+  echo ""
+  echo -e "${CYAN}============= 一键智能全自动调优（无需手动设置） =============${NC}"
+
+  local cpu_cores mem_mb country v6_now
+  cpu_cores="$(nproc 2>/dev/null || echo 1)"
+  mem_mb="$(awk '/MemTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 1024)"
+  info "[1/5] 探测硬件规格: ${cpu_cores} 核 CPU | ${mem_mb}MB 内存 | 架构 $(uname -m)"
+
+  # 1. 自动识别 VPS 地区前缀
+  country="$(curl -4 -fsSL --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
+  if [[ "${country}" =~ ^[A-Z]{2}$ ]]; then
+    NODE_PREFIX="${country}"
+    info "[2/5] 自动识别地区前缀: ${GREEN}${NODE_PREFIX}${NC}"
+  else
+    warn "[2/5] 地区自动探测超时，保留原前缀: ${NODE_PREFIX}"
+  fi
+
+  # 2. 自动探测三网回程延迟并决策最佳 BDP 档位
+  local targets=("202.96.128.86" "210.22.70.3" "221.179.155.161")
+  local rtt_sum=0 rtt_cnt=0 tip avg_one avg_rtt=0
+  for tip in "${targets[@]}"; do
+    avg_one="$(ping -4 -c 3 -i 0.2 -W 1 "${tip}" 2>/dev/null | awk -F'/' '/rtt|round-trip/ {printf "%d", $5}' || true)"
+    if [[ -n "${avg_one}" && "${avg_one}" -gt 0 ]]; then
+      rtt_sum=$((rtt_sum + avg_one))
+      rtt_cnt=$((rtt_cnt + 1))
+    fi
+  done
+  if (( rtt_cnt > 0 )); then
+    avg_rtt=$((rtt_sum / rtt_cnt))
+  fi
+
+  if [[ "${NODE_PREFIX}" =~ ^(US|CA|GB|DE|FR|NL|AU|SE|CH|FI|NO|PL|IT|ES)$ ]] || (( avg_rtt >= 140 )); then
+    BDP_PROFILE="us"
+  else
+    BDP_PROFILE="asia"
+  fi
+  local bdp_desc="亚洲近距 16MB 缓冲"
+  if (( mem_mb < 512 )); then
+    bdp_desc="小内存安全 8MB 缓冲 (防 OOM)"
+  elif [[ "${BDP_PROFILE}" == "us" ]]; then
+    bdp_desc="高延迟欧美档 32MB 缓冲"
+  fi
+  info "[3/5] 回程平均延迟: $( (( avg_rtt > 0 )) && echo "${avg_rtt}ms" || echo "受限/按地区判定" ) -> 自动选定 BDP: ${GREEN}${BDP_PROFILE}${NC} (${bdp_desc})"
+
+  # 3. 自动实测国际出口单线程带宽，智能设定 Hy2 Brutal 上下行最佳档位
+  local dl_bps dl_mbps_int
+  dl_bps="$(curl -4 -s -o /dev/null -w '%{speed_download}' --max-time 8 'https://speed.cloudflare.com/__down?bytes=20000000' 2>/dev/null || echo 0)"
+  dl_mbps_int="$(python3 -c "print(int(float('${dl_bps:-0}')*8/1000000))" 2>/dev/null || echo 0)"
+  if (( dl_mbps_int >= 500 )); then
+    HY2_DOWN_MBPS="300"; HY2_UP_MBPS="80"
+  elif (( dl_mbps_int >= 200 )); then
+    HY2_DOWN_MBPS="200"; HY2_UP_MBPS="60"
+  elif (( dl_mbps_int >= 80 )); then
+    HY2_DOWN_MBPS="120"; HY2_UP_MBPS="40"
+  elif (( dl_mbps_int > 0 )); then
+    HY2_DOWN_MBPS="80"; HY2_UP_MBPS="30"
+  else
+    HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-200}"; HY2_UP_MBPS="${HY2_UP_MBPS:-50}"
+  fi
+  info "[4/5] 实测国际出口速率: ${GREEN}${dl_mbps_int} Mbps${NC} -> 自动设定 Hy2 Brutal: ${GREEN}上行 ${HY2_UP_MBPS}M / 下行 ${HY2_DOWN_MBPS}M${NC}"
+
+  # 4. 自动验证双栈公网 IPv6 实际连通性 + 保障端口跳跃常开
+  v6_now="$(detect_ipv6)"
+  if [[ -n "${v6_now}" ]]; then
+    SERVER_IPV6="${v6_now}"
+    IPV6_NODES_ENABLE="1"
+    info "[5/5] 公网 IPv6 连通正常 (${SERVER_IPV6}) -> 已自动开启 IPv6 晚高峰专线节点"
+  else
+    SERVER_IPV6=""
+    IPV6_NODES_ENABLE="0"
+    info "[5/5] 未检测到公网 IPv6 -> 已自动关闭 IPv6 节点（避免生成无效节点）"
+  fi
+  HY2_HOP_ENABLE="1"
+
+  # 5. 应用内核调优、保存并零断流热重载
+  save_env
+  tune_bbr
+  render_configs
+  apply_hop
+  open_firewall
+  reload_sing_box
+
+  # 6. 顺手检测 AI 原生解锁，给出是否需要开 WARP 的提示
+  local code_oai code_gem
+  code_oai="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 5 -A 'Mozilla/5.0' https://chatgpt.com 2>/dev/null || echo 000)"
+  code_gem="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 5 -A 'Mozilla/5.0' https://gemini.google.com 2>/dev/null || echo 000)"
+
+  echo ""
+  echo -e "${GREEN}=================== 一键最佳调优已完成（零断流） ===================${NC}"
+  echo -e "  地区前缀      : ${GREEN}${NODE_PREFIX}${NC}"
+  echo -e "  内核 BDP 调优 : ${GREEN}BBR + fq + TFO + ${bdp_desc}${NC}"
+  echo -e "  Hy2 Brutal    : ${GREEN}上行 ${HY2_UP_MBPS} Mbps / 下行 ${HY2_DOWN_MBPS} Mbps${NC} | 端口跳跃: ${GREEN}已开启 (${HY2_HOP_START}-${HY2_HOP_END})${NC}"
+  echo -e "  双栈 IPv6     : $( [[ "${IPV6_NODES_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启 (${SERVER_IPV6})${NC}" || echo -e "${YELLOW}无公网 IPv6，已自动关闭${NC}" )"
+  if [[ "${code_oai}" != "200" && "${code_oai}" != "301" && "${code_oai}" != "302" && "${code_oai}" != "307" ]] || [[ "${code_gem}" != "200" && "${code_gem}" != "301" && "${code_gem}" != "302" ]]; then
+    echo -e "  AI 解锁建议   : ${YELLOW}检测到原生访问 AI 受限 (GPT:${code_oai} / Gemini:${code_gem})，建议主菜单按 6 开启原生 WARP 解锁${NC}"
+  else
+    echo -e "  AI 解锁状态   : ${GREEN}ChatGPT / Gemini 原生干净，无需开启 WARP（直出延迟最低）${NC}"
+  fi
+  echo -e "  ${CYAN}提示：所有设备直接点一下「更新订阅」即可自动同步最新最佳参数！${NC}"
+}
+
+do_modify_manual() {
   load_env || return 1
   echo ""
   echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
@@ -1100,6 +1210,23 @@ do_modify() {
   info "所有设备点一下「更新订阅」即可自动同步"; show_nodes
 }
 
+do_modify() {
+  load_env || return 1
+  echo ""
+  echo -e "${CYAN}--- 性能与参数调优 ---${NC}"
+  echo -e "当前: 地区=${GREEN}${NODE_PREFIX}${NC} | BDP=${GREEN}${BDP_PROFILE}${NC} | Hy2 Brutal=${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M${NC} | 跳跃=${HY2_HOP_ENABLE} | 混淆=${HY2_OBFS_ENABLE} | IPv6=${IPV6_NODES_ENABLE}"
+  echo "1. 一键智能全自动调优（推荐，直接回车自动按本机硬件/延迟/带宽调至最佳）"
+  echo "2. 手动高级微调（仅需单独修改端口 / SNI / Salamander 混淆时使用）"
+  echo "0. 返回"
+  read -e -r -p "请选择 [默认 1]: " mc
+  case "${mc:-1}" in
+    1) do_auto_tune ;;
+    2) do_modify_manual ;;
+    0) ;;
+    *) warn "请输入 0-2" ;;
+  esac
+}
+
 do_uninstall() {
   read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
@@ -1124,7 +1251,7 @@ show_menu() {
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
     echo "3. 查看单节点链接 / 打印 Clash YAML"
     echo "4. 订阅服务开关 / 重置私密订阅链接"
-    echo "5. 性能与参数调优（BDP档位 / Brutal / 混淆 / IPv6 / 地区 / 端口）"
+    echo "5. 一键智能全自动调优（自动按本机硬件/延迟/带宽调至最佳）"
     echo "6. WARP 原生解锁管理（支持自定义域名，廉价美机解锁 GPT/Netflix）"
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
     echo "8. 更新 sb 管理脚本（GitHub）或更新 sing-box 内核"
@@ -1180,6 +1307,10 @@ case "${1:-}" in
     ;;
   --check)
     do_check
+    exit 0
+    ;;
+  --auto-tune)
+    do_auto_tune
     exit 0
     ;;
   --self-update)
