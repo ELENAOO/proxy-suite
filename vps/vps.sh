@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.7 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.7.1 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
 # 内置：Cloudflare域名真TLS证书与HTTPS订阅 + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.7"
+SCRIPT_VERSION="v2.7.1"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -551,6 +551,7 @@ PYEOF
 
 render_configs() {
   # 0. 判断是否已启用真实域名 TLS 证书（Let's Encrypt）
+  # 注意：4 个主力节点保持直连 IPv4 (SERVER_IP) + 真域名 SNI 严验签，避免双栈域名(A+AAAA)把主力节点劫持到易丢包的 IPv6 引发 AnyTLS EOF；2 个 IPv6 专线节点独立走 IPv6
   local use_real_tls="0" active_cert="${CERT_FILE}" active_key="${KEY_FILE}" active_sni="${SELF_SNI}"
   local client_host="${SERVER_IP}" clash_skip_verify="true" sr_insecure_q="insecure=1&" sr_tuic_insecure_q="&allow_insecure=1" sr_any_insecure_q="&insecure=1"
   if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
@@ -558,7 +559,6 @@ render_configs() {
     active_cert="${TLS_CERT_FILE}"
     active_key="${TLS_KEY_FILE}"
     active_sni="${TLS_DOMAIN}"
-    client_host="${TLS_DOMAIN}"
     clash_skip_verify="false"
     sr_insecure_q=""
     sr_tuic_insecure_q=""
@@ -744,7 +744,7 @@ EOF
 vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
 hysteria2://${HY2_PASS}@${client_host}:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
 tuic://${UUID}:${TUIC_PASS}@${client_host}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${active_sni}&udp_relay_mode=native&reduce_rtt=1${sr_tuic_insecure_q}#$(urlencode "${n_tuic}")
-anytls://${ANYTLS_PASS}@${client_host}:${ANYTLS_PORT}/?sni=${active_sni}${sr_any_insecure_q}&tfo=1#$(urlencode "${n_anytls}")
+anytls://${ANYTLS_PASS}@${client_host}:${ANYTLS_PORT}/?sni=${active_sni}${sr_any_insecure_q}#$(urlencode "${n_anytls}")
 EOF
 
   local has_v6="0"
@@ -853,7 +853,8 @@ EOF
     password: ${ANYTLS_PASS}
     client-fingerprint: chrome
     udp: true
-    tfo: true
+    tfo: false
+    min-idle-session: 0
     idle-session-check-interval: 30
     idle-session-timeout: 30
     sni: ${active_sni}
