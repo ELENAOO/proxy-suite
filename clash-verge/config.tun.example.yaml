@@ -1,0 +1,20 @@
+# Clash Verge Rev 核心推荐参数参考（Windows / macOS）
+# 实际配置位于客户端配置目录的 config.yaml 与 verge.yaml
+
+mode: rule
+mixed-port: 7897
+allow-lan: false
+log-level: info
+ipv6: true
+unified-delay: true
+tcp-concurrent: true
+
+tun:
+  enable: true
+  # Windows / macOS 均推荐 mixed（TCP 走 system 栈、UDP 走 gVisor 栈）
+  stack: mixed
+  auto-route: true
+  strict-route: false
+  auto-detect-interface: true
+  dns-hijack:
+    - any:53

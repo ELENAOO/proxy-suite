@@ -1,0 +1,19 @@
+# 忽略本地备份、真实订阅配置与密钥文件（切勿将含真实 IP / Token / 密码的文件提交到仓库）
+*.bak
+*.log
+*.env
+*.key
+*.pem
+*.crt
+profiles.yaml
+verge.yaml
+clash-verge.yaml
+clash-verge-check.yaml
+config.yaml
+cache.db
+window_state.json
+singleton-instance.*
+local/
+secrets/
+.DS_Store
+Thumbs.db

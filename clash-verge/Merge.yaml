@@ -1,0 +1,5 @@
+# Profile Enhancement Merge Template for Clash Verge
+
+tcp-concurrent: true
+profile:
+  store-selected: true
