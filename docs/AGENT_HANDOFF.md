@@ -12,13 +12,11 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2.1 性能升级完成（`vps/vps.sh`）**：
-   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS`）+ `prefer_ipv4` 现代路由解析（`dns-local` + `action: resolve`）。
+1. **VPS 端重构与 v2.2 终极工程打磨完成（`vps/vps.sh`）**：
+   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS`），全链路启用 **TCP Fast Open (TFO 0-RTT)** 与 TUIC `reduce_rtt`，通过 `releases.atom` 优先拉取稳定版防 GitHub API 限流。
    - Hysteria2 开启 **Brutal 抗丢包带宽参数**（默认 `50/200 Mbps`，菜单可调）+ `20000-29999` UDP 端口跳跃（重启自恢复）+ 可选 `salamander` 混淆。
-   - **BDP 动态内核调优**（`asia` 16MB / `us` 32MB，不替换官方内核）+ 自动检测公网 IPv6 生成 **IPv6 晚高峰专属节点**。
-   - 内置 **一键网络体检（菜单 `7` / `vps --check`）**：三网回程路由、延迟丢包、ChatGPT/Gemini/Claude/Netflix 原生解锁与 Cloudflare 25MB 单线程测速。
-   - 内置 **原生 WARP 分流解锁（菜单 `6`）**（`sing-box` `endpoints.wireguard`，默认关闭，供未来廉价美国脏 IP VPS 一键解锁）。
-   - 支持 **GitHub 一键自更新（菜单 `8` / `vps --self-update`）** 与 `--setup` / `--upgrade` 无损升级。
+   - **内存自适应 BDP 调优**（`<512MB` 限 8MB 防 OOM，大内存机按 `asia` 16MB / `us` 32MB，不替换官方内核）+ 裸 `iptables`/`ip6tables` 自动插队放行到 `REJECT`/`DROP` 之前 + `SIGHUP` 热重载零断流 + `readline` 方向键菜单。
+   - 自动检测公网 IPv6 生成 **IPv6 晚高峰专属节点**，内置 **一键网络体检（菜单 `7` / `vps --check`）**、**原生 WARP 解锁（支持自定义域名，菜单 `6`）** 与 **GitHub 一键自更新（菜单 `8` / `vps --self-update`）**。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

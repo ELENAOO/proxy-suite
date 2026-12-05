@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.1 (快捷命令: vps)
+# VPS 极简节点管理脚本 v2.2 (快捷命令: vps)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
-# 内置：双栈 IPv6 晚高峰专线 + BDP 动态网络调优 + 原生 WARP 解锁 + 一键网络体检 + GitHub 自更新 + 聚合订阅
+# 内置：全链路0-RTT(TFO) + 内存自适应BDP + OCI防火墙插队放行 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.1"
+SCRIPT_VERSION="v2.2"
 REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
@@ -84,8 +84,14 @@ install_deps() {
 install_sing_box() {
   local arch ver url tmpdir
   arch="$(detect_arch)"
-  info "获取 SagerNet/sing-box 官方最新版 (${arch})..."
-  ver="$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+  info "获取 SagerNet/sing-box 官方最新稳定版 (${arch})..."
+  # 优先从无限流的 releases.atom 获取稳定版号，GitHub REST API 作为兜底（防廉价共享 IP 限流 403）
+  ver="$(curl -fsSL --max-time 10 https://github.com/SagerNet/sing-box/releases.atom 2>/dev/null \
+    | grep -oE '<title>v?[0-9]+\.[0-9]+\.[0-9]+</title>' \
+    | head -n 1 | sed -E 's/<\/?title>//g; s/^v//' || true)"
+  if [[ -z "${ver}" ]]; then
+    ver="$(curl -fsSL --max-time 10 https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+  fi
   [[ -n "${ver}" && "${ver}" != "null" ]] || { err "拉取 sing-box 版本失败，请检查 VPS 网络"; exit 1; }
   url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/sing-box-${ver}-linux-${arch}.tar.gz"
   tmpdir="$(mktemp -d)"
@@ -98,16 +104,24 @@ install_sing_box() {
 
 tune_bbr() {
   local profile="${BDP_PROFILE:-asia}"
-  local max_buf="16777216" def_buf="1048576" tcp_def="87380" backlog="8192"
-  if [[ "${profile}" == "us" ]]; then
+  local mem_mb max_buf="16777216" def_buf="1048576" tcp_def="87380" backlog="8192"
+  mem_mb="$(awk '/MemTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 1024)"
+  if (( mem_mb < 512 )); then
+    # 低配小内存 VPS (<512MB) 安全限制 8MB 缓冲，防止 OOM 爆内存
+    max_buf="8388608"
+    def_buf="524288"
+    tcp_def="65536"
+    backlog="4096"
+    info "检测到低内存 VPS (${mem_mb}MB)，自动应用 8MB 安全 BDP 缓冲防 OOM..."
+  elif [[ "${profile}" == "us" ]]; then
     # 欧美高延迟/易丢包线路 BDP 调优：32MB TCP/UDP 缓冲区
     max_buf="33554432"
     def_buf="2097152"
     tcp_def="131072"
     backlog="16384"
-    info "应用 BDP 高延迟欧美档调优 (BBR + fq + 32MB TCP/UDP 缓冲)..."
+    info "应用 BDP 高延迟欧美档调优 (内存 ${mem_mb}MB | BBR + fq + 32MB 缓冲)..."
   else
-    info "应用 BDP 亚洲近距档调优 (BBR + fq + 16MB TCP/UDP 缓冲)..."
+    info "应用 BDP 亚洲近距档调优 (内存 ${mem_mb}MB | BBR + fq + 16MB 缓冲)..."
   fi
   modprobe tcp_bbr 2>/dev/null || true
   cat > "${SYSCTL_PATH}" <<EOF
@@ -152,6 +166,19 @@ apply_hop() {
   fi
 }
 
+iptables_allow_before_reject() {
+  local bin="$1" proto="$2" port="$3"
+  command -v "${bin}" >/dev/null 2>&1 || return 0
+  if "${bin}" -C INPUT -p "${proto}" --dport "${port}" -j ACCEPT 2>/dev/null; then
+    return 0
+  fi
+  local line_num
+  line_num="$("${bin}" -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')"
+  if [[ -n "${line_num}" ]]; then
+    "${bin}" -I INPUT "${line_num}" -p "${proto}" --dport "${port}" -m comment --comment "vps-allow" -j ACCEPT 2>/dev/null || true
+  fi
+}
+
 open_firewall() {
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw allow "${VLESS_PORT}/tcp" >/dev/null 2>&1 || true
@@ -173,6 +200,18 @@ open_firewall() {
     fi
     firewall-cmd --reload >/dev/null 2>&1 || true
   fi
+  # 防甲骨文 OCI / 廉价机裸 iptables INPUT 链默认 REJECT/DROP 拦截：插队放行在 REJECT 之前
+  local bin
+  for bin in iptables ip6tables; do
+    iptables_allow_before_reject "${bin}" tcp "${VLESS_PORT}"
+    iptables_allow_before_reject "${bin}" udp "${HY2_PORT}"
+    iptables_allow_before_reject "${bin}" udp "${TUIC_PORT}"
+    iptables_allow_before_reject "${bin}" tcp "${ANYTLS_PORT}"
+    iptables_allow_before_reject "${bin}" tcp "${SUB_PORT}"
+    if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
+      iptables_allow_before_reject "${bin}" udp "${HY2_HOP_START}:${HY2_HOP_END}"
+    fi
+  done
 }
 
 ensure_v2_defaults() {
@@ -197,6 +236,7 @@ ensure_v2_defaults() {
   WARP_IPV6="${WARP_IPV6:-}"
   WARP_RESERVED="${WARP_RESERVED:-[0, 0, 0]}"
   WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.192.1}"
+  WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS:-}"
 }
 
 save_env() {
@@ -234,6 +274,7 @@ WARP_PRIV_KEY="${WARP_PRIV_KEY}"
 WARP_IPV6="${WARP_IPV6}"
 WARP_RESERVED="${WARP_RESERVED}"
 WARP_ENDPOINT="${WARP_ENDPOINT}"
+WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS}"
 EOF
   chmod 600 "${ENV_FILE}"
 }
@@ -324,10 +365,19 @@ render_configs() {
   ],
 WEOF
 )
-    warp_route_rule='{ "domain_suffix": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.ai", "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "netflix.com", "nflxvideo.net", "ip.sb"], "action": "route", "outbound": "warp-out" },'
+    local warp_domains_json
+    warp_domains_json="$(python3 -c '
+import json, sys
+base = ["openai.com","chatgpt.com","oaistatic.com","oaiusercontent.com","anthropic.com","claude.ai","gemini.google.com","generativelanguage.googleapis.com","aistudio.google.com","netflix.com","nflxvideo.net","ip.sb"]
+extra = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+seen = set()
+merged = [d for d in base + extra if not (d in seen or seen.add(d))]
+print(json.dumps(merged))
+' "${WARP_EXTRA_DOMAINS}")"
+    warp_route_rule="{ \"domain_suffix\": ${warp_domains_json}, \"action\": \"route\", \"outbound\": \"warp-out\" },"
   fi
 
-  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开：Reality + Hy2 + TUIC + AnyTLS）
+  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开 + 全链路 TFO 0-RTT）
   cat > "${CONFIG_FILE}" <<EOF
 {
   "log": { "level": "warn", "timestamp": true },
@@ -342,6 +392,7 @@ WEOF
       "tag": "vless-reality",
       "listen": "::",
       "listen_port": ${VLESS_PORT},
+      "tcp_fast_open": true,
       "users": [{ "uuid": "${UUID}", "flow": "xtls-rprx-vision" }],
       "tls": {
         "enabled": true,
@@ -390,6 +441,7 @@ WEOF
       "tag": "anytls",
       "listen": "::",
       "listen_port": ${ANYTLS_PORT},
+      "tcp_fast_open": true,
       "users": [{ "name": "default", "password": "${ANYTLS_PASS}" }],
       "padding_scheme": [],
       "tls": {
@@ -432,19 +484,19 @@ EOF
   fi
   local bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
 
-  # 5. Shadowrocket 链接与 Base64 订阅
+  # 5. Shadowrocket 链接与 Base64 订阅（全链路开启 tfo=1 / reduce_rtt=1）
   cat > "${LINKS_FILE}" <<EOF
-vless://${UUID}@${SERVER_IP}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#$(urlencode "${n_vless}")
+vless://${UUID}@${SERVER_IP}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
 hysteria2://${HY2_PASS}@${SERVER_IP}:${HY2_PORT}?insecure=1&sni=${SELF_SNI}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
-tuic://${UUID}:${TUIC_PASS}@${SERVER_IP}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${SELF_SNI}&udp_relay_mode=native&allow_insecure=1#$(urlencode "${n_tuic}")
-anytls://${ANYTLS_PASS}@${SERVER_IP}:${ANYTLS_PORT}/?sni=${SELF_SNI}&insecure=1#$(urlencode "${n_anytls}")
+tuic://${UUID}:${TUIC_PASS}@${SERVER_IP}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${SELF_SNI}&udp_relay_mode=native&reduce_rtt=1&allow_insecure=1#$(urlencode "${n_tuic}")
+anytls://${ANYTLS_PASS}@${SERVER_IP}:${ANYTLS_PORT}/?sni=${SELF_SNI}&insecure=1&tfo=1#$(urlencode "${n_anytls}")
 EOF
 
   local has_v6="0"
   if [[ "${IPV6_NODES_ENABLE}" == "1" && -n "${SERVER_IPV6}" ]]; then
     has_v6="1"
     cat >> "${LINKS_FILE}" <<EOF
-vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#$(urlencode "${n_vless_v6}")
+vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless_v6}")
 hysteria2://${HY2_PASS}@[${SERVER_IPV6}]:${HY2_PORT}?insecure=1&sni=${SELF_SNI}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2_v6}")
 EOF
   fi
@@ -494,6 +546,7 @@ proxies:
     uuid: ${UUID}
     network: tcp
     udp: true
+    tfo: true
     tls: true
     flow: xtls-rprx-vision
     servername: ${REALITY_SNI}
@@ -544,6 +597,7 @@ EOF
     password: ${ANYTLS_PASS}
     client-fingerprint: chrome
     udp: true
+    tfo: true
     idle-session-check-interval: 30
     idle-session-timeout: 30
     sni: ${SELF_SNI}
@@ -562,6 +616,7 @@ EOF
     uuid: ${UUID}
     network: tcp
     udp: true
+    tfo: true
     tls: true
     flow: xtls-rprx-vision
     servername: ${REALITY_SNI}
@@ -614,6 +669,14 @@ rules:
 EOF
 }
 
+reload_sing_box() {
+  if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    systemctl reload "${SERVICE_NAME}" 2>/dev/null || systemctl restart "${SERVICE_NAME}"
+  else
+    systemctl restart "${SERVICE_NAME}"
+  fi
+}
+
 setup_systemd() {
   write_sub_server
   cat > "${SERVICE_PATH}" <<EOF
@@ -626,6 +689,7 @@ Wants=network-online.target
 Type=simple
 ExecStartPre=${CLI_PATH} --apply-hop
 ExecStart=${BIN_PATH} run -c ${CONFIG_FILE}
+ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=3s
 LimitNOFILE=1048576
@@ -842,6 +906,7 @@ do_install() {
   WARP_IPV6=""
   WARP_RESERVED="[0, 0, 0]"
   WARP_ENDPOINT="162.159.192.1"
+  WARP_EXTRA_DOMAINS=""
 
   tune_bbr
 
@@ -893,13 +958,15 @@ do_upgrade() {
 do_warp_manage() {
   load_env || return 1
   echo ""
-  echo -e "${CYAN}--- WARP 原生分流解锁（仅将 AI / Netflix 流量经 WARP 出口，不改系统路由）---${NC}"
-  echo -e "当前状态: $( [[ "${WARP_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启${NC}" || echo -e "${YELLOW}已关闭${NC}" )"
+  echo -e "${CYAN}--- WARP 原生分流解锁（仅将指定域名经 WARP 出口，不改系统路由）---${NC}"
+  echo -e "当前状态  : $( [[ "${WARP_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启${NC}" || echo -e "${YELLOW}已关闭${NC}" )"
+  echo -e "附加域名  : ${WARP_EXTRA_DOMAINS:-无 (默认解锁 OpenAI/Claude/Gemini/Netflix)}"
   echo "1. 自动注册免费 Cloudflare WARP 账号并开启解锁"
   echo "2. 手动填写已有 WARP WireGuard 密钥并开启"
   echo "3. 关闭 WARP 分流（恢复原生直出）"
+  echo "4. 自定义追加走 WARP 的域名后缀（逗号分隔，如 reddit.com,disneyplus.com）"
   echo "0. 返回"
-  read -r -p "请选择 [0-3]: " wc
+  read -e -r -p "请选择 [0-4]: " wc
   case "${wc}" in
     1)
       info "正在向 Cloudflare WARP API 注册免费 WireGuard 凭证..."
@@ -922,22 +989,27 @@ do_warp_manage() {
       WARP_IPV6="${v6_addr}"
       WARP_RESERVED="${res_json}"
       WARP_ENABLE="1"
-      save_env; render_configs; systemctl restart "${SERVICE_NAME}"
-      info "WARP 原生解锁已开启（IPv6: ${WARP_IPV6}, Reserved: ${WARP_RESERVED}）"
+      save_env; render_configs; reload_sing_box
+      info "WARP 原生解锁已热重载开启（IPv6: ${WARP_IPV6}, Reserved: ${WARP_RESERVED}）"
       ;;
     2)
-      read -r -p "WARP PrivateKey: " WARP_PRIV_KEY
-      read -r -p "WARP 内网 IPv6 (如 2606:4700:...): " WARP_IPV6
-      read -r -p "WARP Reserved 数组 (如 [12, 34, 56]) [[0, 0, 0]]: " v && WARP_RESERVED="${v:-[0, 0, 0]}"
-      read -r -p "WARP Endpoint IP [${WARP_ENDPOINT}]: " v && WARP_ENDPOINT="${v:-${WARP_ENDPOINT}}"
+      read -e -r -p "WARP PrivateKey: " WARP_PRIV_KEY
+      read -e -r -p "WARP 内网 IPv6 (如 2606:4700:...): " WARP_IPV6
+      read -e -r -p "WARP Reserved 数组 (如 [12, 34, 56]) [[0, 0, 0]]: " v && WARP_RESERVED="${v:-[0, 0, 0]}"
+      read -e -r -p "WARP Endpoint IP [${WARP_ENDPOINT}]: " v && WARP_ENDPOINT="${v:-${WARP_ENDPOINT}}"
       WARP_ENABLE="1"
-      save_env; render_configs; systemctl restart "${SERVICE_NAME}"
-      info "WARP 原生解锁已开启"
+      save_env; render_configs; reload_sing_box
+      info "WARP 原生解锁已热重载开启"
       ;;
     3)
       WARP_ENABLE="0"
-      save_env; render_configs; systemctl restart "${SERVICE_NAME}"
-      info "已关闭 WARP 分流，恢复原生直出"
+      save_env; render_configs; reload_sing_box
+      info "已热重载关闭 WARP 分流，恢复原生直出"
+      ;;
+    4)
+      read -e -r -p "追加域名后缀（英文逗号分隔，留空清空附加项）[${WARP_EXTRA_DOMAINS}]: " WARP_EXTRA_DOMAINS
+      save_env; render_configs; reload_sing_box
+      info "自定义 WARP 域名已热重载生效"
       ;;
     *) ;;
   esac
@@ -954,7 +1026,7 @@ do_sub_manage() {
   echo "2. 临时关闭订阅服务（设备导入完后可关，更隐蔽）"
   echo "3. 重置订阅 Token 链接（旧链接立刻失效）"
   echo "0. 返回"
-  read -r -p "请选择 [0-3]: " sc
+  read -e -r -p "请选择 [0-3]: " sc
   case "${sc}" in
     1) systemctl enable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已开启" ;;
     2) systemctl disable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已关闭（不影响节点正常使用）" ;;
@@ -967,28 +1039,36 @@ do_modify() {
   load_env || return 1
   echo ""
   echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
-  read -r -p "节点地区前缀 (如 SG / US) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
-  read -r -p "BDP 缓冲调优档位 (asia=16M / us=32M高延迟美机) [${BDP_PROFILE}]: " v && BDP_PROFILE="${v:-${BDP_PROFILE}}"
-  read -r -p "启用 IPv6 晚高峰专属节点 (1开/0关) [${IPV6_NODES_ENABLE}]: " v && IPV6_NODES_ENABLE="${v:-${IPV6_NODES_ENABLE}}"
-  read -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
-  read -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
-  read -r -p "Hy2 Salamander 混淆 (1开/0关，运营商严控UDP时开) [${HY2_OBFS_ENABLE}]: " v && HY2_OBFS_ENABLE="${v:-${HY2_OBFS_ENABLE}}"
-  read -r -p "Hy2 端口跳跃 (1开/0关) [${HY2_HOP_ENABLE}]: " v && HY2_HOP_ENABLE="${v:-${HY2_HOP_ENABLE}}"
+  local old_vless="${VLESS_PORT}" old_sni="${REALITY_SNI}" old_hy2="${HY2_PORT}" old_obfs="${HY2_OBFS_ENABLE}" old_tuic="${TUIC_PORT}" old_any="${ANYTLS_PORT}"
+  read -e -r -p "节点地区前缀 (如 SG / US) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
+  read -e -r -p "BDP 缓冲调优档位 (asia=16M / us=32M高延迟美机) [${BDP_PROFILE}]: " v && BDP_PROFILE="${v:-${BDP_PROFILE}}"
+  read -e -r -p "启用 IPv6 晚高峰专属节点 (1开/0关) [${IPV6_NODES_ENABLE}]: " v && IPV6_NODES_ENABLE="${v:-${IPV6_NODES_ENABLE}}"
+  read -e -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
+  read -e -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
+  read -e -r -p "Hy2 Salamander 混淆 (1开/0关，运营商严控UDP时开) [${HY2_OBFS_ENABLE}]: " v && HY2_OBFS_ENABLE="${v:-${HY2_OBFS_ENABLE}}"
+  read -e -r -p "Hy2 端口跳跃 (1开/0关) [${HY2_HOP_ENABLE}]: " v && HY2_HOP_ENABLE="${v:-${HY2_HOP_ENABLE}}"
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
-    read -r -p "跳跃起始端口 [${HY2_HOP_START}]: " v && HY2_HOP_START="${v:-${HY2_HOP_START}}"
-    read -r -p "跳跃结束端口 [${HY2_HOP_END}]: " v && HY2_HOP_END="${v:-${HY2_HOP_END}}"
+    read -e -r -p "跳跃起始端口 [${HY2_HOP_START}]: " v && HY2_HOP_START="${v:-${HY2_HOP_START}}"
+    read -e -r -p "跳跃结束端口 [${HY2_HOP_END}]: " v && HY2_HOP_END="${v:-${HY2_HOP_END}}"
   fi
-  read -r -p "VLESS 端口 [${VLESS_PORT}]: " v && VLESS_PORT="${v:-${VLESS_PORT}}"
-  read -r -p "Reality SNI [${REALITY_SNI}]: " v && REALITY_SNI="${v:-${REALITY_SNI}}"
-  read -r -p "Hy2 UDP 主端口 [${HY2_PORT}]: " v && HY2_PORT="${v:-${HY2_PORT}}"
-  read -r -p "TUIC UDP 端口 [${TUIC_PORT}]: " v && TUIC_PORT="${v:-${TUIC_PORT}}"
-  read -r -p "AnyTLS TCP 端口 [${ANYTLS_PORT}]: " v && ANYTLS_PORT="${v:-${ANYTLS_PORT}}"
-  save_env; tune_bbr; render_configs; apply_hop; open_firewall; setup_systemd
-  info "已更新！所有设备点一下「更新订阅」即可自动同步"; show_nodes
+  read -e -r -p "VLESS 端口 [${VLESS_PORT}]: " v && VLESS_PORT="${v:-${VLESS_PORT}}"
+  read -e -r -p "Reality SNI [${REALITY_SNI}]: " v && REALITY_SNI="${v:-${REALITY_SNI}}"
+  read -e -r -p "Hy2 UDP 主端口 [${HY2_PORT}]: " v && HY2_PORT="${v:-${HY2_PORT}}"
+  read -e -r -p "TUIC UDP 端口 [${TUIC_PORT}]: " v && TUIC_PORT="${v:-${TUIC_PORT}}"
+  read -e -r -p "AnyTLS TCP 端口 [${ANYTLS_PORT}]: " v && ANYTLS_PORT="${v:-${ANYTLS_PORT}}"
+  save_env; tune_bbr; render_configs; apply_hop; open_firewall
+  # 仅修改客户端带宽/地区/端口跳跃时不重启内核（零断流）；修改端口/SNI/混淆时使用 SIGHUP 热重载
+  if [[ "${old_vless}" != "${VLESS_PORT}" || "${old_sni}" != "${REALITY_SNI}" || "${old_hy2}" != "${HY2_PORT}" || "${old_obfs}" != "${HY2_OBFS_ENABLE}" || "${old_tuic}" != "${TUIC_PORT}" || "${old_any}" != "${ANYTLS_PORT}" ]]; then
+    reload_sing_box
+    info "内核已平滑热重载！"
+  else
+    info "参数已更新（无需重启内核，当前连接零中断）！"
+  fi
+  info "所有设备点一下「更新订阅」即可自动同步"; show_nodes
 }
 
 do_uninstall() {
-  read -r -p "确认彻底卸载 vps 节点、订阅服务与配置？[y/N]: " ans
+  read -e -r -p "确认彻底卸载 vps 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
   systemctl stop "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" 2>/dev/null || true
   systemctl disable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" 2>/dev/null || true
@@ -1007,19 +1087,19 @@ show_menu() {
     echo ""
     echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: vps) =========${NC}"
     echo -e "节点内核: ${st}   |   聚合订阅服务: ${sst}"
-    echo "1. 全新一键安装 / 重置（4 协议 + Brutal + IPv6 + 聚合订阅）"
+    echo "1. 全新一键安装 / 重置（4 协议 + 0-RTT + Brutal + IPv6 + 聚合订阅）"
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
     echo "3. 查看单节点链接 / 打印 Clash YAML"
     echo "4. 订阅服务开关 / 重置私密订阅链接"
     echo "5. 性能与参数调优（BDP档位 / Brutal / 混淆 / IPv6 / 地区 / 端口）"
-    echo "6. WARP 原生解锁管理（廉价美机解锁 GPT / Gemini / Netflix）"
+    echo "6. WARP 原生解锁管理（支持自定义域名，廉价美机解锁 GPT/Netflix）"
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
     echo "8. 更新 vps 管理脚本（GitHub）或更新 sing-box 内核"
     echo "9. 查看运行状态与日志 / 重启服务"
     echo "10. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
-    read -r -p "请输入数字 [0-10]: " c
+    read -e -r -p "请输入数字 [0-10]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -1031,7 +1111,7 @@ show_menu() {
       8)
         echo "  a. 从 GitHub 更新 vps 管理脚本本身（无损同步）"
         echo "  b. 更新官方 sing-box 最新内核"
-        read -r -p "请选择 [a/b]: " uc
+        read -e -r -p "请选择 [a/b]: " uc
         if [[ "${uc,,}" == "a" ]]; then
           do_self_update
         elif [[ "${uc,,}" == "b" ]]; then
@@ -1039,7 +1119,7 @@ show_menu() {
           if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
         fi
         ;;
-      9) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      9) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
       10) do_uninstall; exit 0 ;;
       0) exit 0 ;;
       *) warn "请输入 0-10" ;;
