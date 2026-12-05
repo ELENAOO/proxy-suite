@@ -12,12 +12,13 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2 性能升级完成（`vps/vps.sh`）**：
-   - 官方 `SagerNet/sing-box` 单核 + `prefer_ipv4` 现代路由解析（`dns-local` + `action: resolve`）。
+1. **VPS 端重构与 v2.1 性能升级完成（`vps/vps.sh`）**：
+   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS`）+ `prefer_ipv4` 现代路由解析（`dns-local` + `action: resolve`）。
    - Hysteria2 开启 **Brutal 抗丢包带宽参数**（默认 `50/200 Mbps`，菜单可调）+ `20000-29999` UDP 端口跳跃（重启自恢复）+ 可选 `salamander` 混淆。
-   - 自动检测公网 IPv6，自动生成 **IPv6 晚高峰专属节点**（`${PREFIX}-Reality-IPv6晚高峰`、`${PREFIX}-Hy2-IPv6极速`）。
-   - 新增 **原生 WARP 分流解锁**（`sing-box` `endpoints.wireguard`，菜单 `6`，默认关闭，供未来廉价美国脏 IP VPS 一键解锁 GPT/Gemini/Netflix）。
-   - 支持 `--setup` / `--upgrade` 无损升级（保留已有密钥、端口与订阅链接，更新后四端直接点「更新订阅」即可生效）与自定义地区前缀（`SG` / `US`）。
+   - **BDP 动态内核调优**（`asia` 16MB / `us` 32MB，不替换官方内核）+ 自动检测公网 IPv6 生成 **IPv6 晚高峰专属节点**。
+   - 内置 **一键网络体检（菜单 `7` / `vps --check`）**：三网回程路由、延迟丢包、ChatGPT/Gemini/Claude/Netflix 原生解锁与 Cloudflare 25MB 单线程测速。
+   - 内置 **原生 WARP 分流解锁（菜单 `6`）**（`sing-box` `endpoints.wireguard`，默认关闭，供未来廉价美国脏 IP VPS 一键解锁）。
+   - 支持 **GitHub 一键自更新（菜单 `8` / `vps --self-update`）** 与 `--setup` / `--upgrade` 无损升级。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

@@ -40,21 +40,22 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2）
-- **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（支持 `amd64` / `arm64`，已适配甲骨文云 Ubuntu ARM 实例与常规美西低价 VPS）。
-- **核心节点组合（默认开启双栈 IPv6 晚高峰专线 + Hysteria2 Brutal 抗丢包）**：
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.1）
+- **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（支持 `amd64` / `arm64`，已适配甲骨文云 Ubuntu ARM 实例与美西低价 VPS）。
+- **4 协议常开 + 双栈 IPv6 晚高峰专线**：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
   | :--- | :--- | :--- | :--- |
   | `SG-Reality-日常稳定` | VLESS + Reality + Vision | TCP (IPv4) | 日常主力：AI（GPT/Claude/Gemini）、X、Gmail、网页 |
   | `SG-Hy2-视频极速` | Hysteria2（**Brutal 50/200 Mbps** + 端口跳跃 + 可选 Salamander 混淆） | UDP / QUIC (IPv4) | 看视频主力：Telegram 大视频、YouTube 4K、晚高峰抗丢包与烂线路提速 |
   | `SG-TUIC-秒开备用` | TUIC v5（BBR + 0-RTT） | UDP / QUIC (IPv4) | 低延迟交互与高速备胎 |
-  | `SG-Reality-IPv6晚高峰` | VLESS + Reality + Vision | TCP (IPv6) | 晚高峰专线：当本地宽带有原生 IPv6 时避开拥堵的 IPv4 出口 |
+  | `SG-AnyTLS-抗封备用` | AnyTLS（常开） | TCP (IPv4) | 第 4 道防线：轻量抗特征 TCP 备选，兼容新版 Clash Verge Rev 与小火箭 |
+  | `SG-Reality-IPv6晚高峰` | VLESS + Reality + Vision | TCP (IPv6) | 晚高峰专线：本地宽带有原生 IPv6 时避开拥堵 IPv4 出口 |
   | `SG-Hy2-IPv6极速` | Hysteria2（Brutal + IPv6 端口跳跃） | UDP / QUIC (IPv6) | 晚高峰双栈极限看视频通道 |
-- **内核网络提速**：自动配置 BBR + `fq` 队列 + 16MB TCP/UDP 缓冲区，systemd `ExecStartPre` 保证重启自动恢复端口跳跃。
-- **内置原生 WARP 分流解锁（菜单 `6`）**：基于 `sing-box` 原生 WireGuard Endpoint（不装独立客户端、不改 VPS 路由），未来购买廉价美国脏 IP VPS 时可一键解锁 ChatGPT / Gemini / Claude / Netflix。
-- **多设备一键聚合订阅**：内置轻量 Python3 私密 HTTP 订阅服务（32 位随机 Token），**1 个链接自动识别客户端**：
-  - Clash Verge Rev / Mihomo / Stash → 自动下发 `clash.yaml`
-  - Shadowrocket → 自动下发 Base64 订阅（并提供 1 个聚合订阅二维码扫码导入）
+- **BDP 动态内核调优**：自动配置 BBR + `fq` 队列，支持 **亚洲档（16MB 缓冲）** 与 **欧美高延迟档（32MB 缓冲）** 切换（绝不更换第三方魔改内核，安全保护甲骨文 ARM），systemd `ExecStartPre` 保证重启自动恢复端口跳跃。
+- **内置一键精准网络体检（菜单 `7` / `vps --check`）**：实时检测三网回程线路（电信/联通/移动）、延迟丢包、ChatGPT/Gemini/Claude/Netflix 原生解锁状态与单线程出口测速，并直接给出优化建议。
+- **内置原生 WARP 分流解锁（菜单 `6`）**：基于 `sing-box` 原生 WireGuard Endpoint（不装独立客户端、不改 VPS 路由），未来购买廉价美国脏 IP VPS 时可一键解锁 AI / Netflix。
+- **GitHub 一键自更新（菜单 `8` / `vps --self-update`）**：直接从本仓库拉取最新 `vps.sh`、自动语法校验并无损升级生效。
+- **多设备一键聚合订阅**：内置轻量 Python3 私密 HTTP 订阅服务（32 位随机 Token），**1 个链接自动识别客户端**（Clash Verge Rev 下发 `clash.yaml` / 小火箭下发 Base64 + 扫码二维码）。
 - **一键安装 / 无损升级（FinalShell）**：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh -o /usr/local/bin/vps && chmod +x /usr/local/bin/vps && vps --setup

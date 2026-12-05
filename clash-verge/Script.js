@@ -18,7 +18,7 @@ function main(config, profileName) {
       (name) =>
         name.includes("甲骨文") ||
         name.includes("instance-") ||
-        /^(SG|US|JP|HK)-(Reality|Hy2|TUIC)/i.test(name)
+        /^(SG|US|JP|HK)-(Reality|Hy2|TUIC|AnyTLS)/i.test(name)
     );
 
   // 按地区精确归类（避免“新西兰”误匹配进新加坡）

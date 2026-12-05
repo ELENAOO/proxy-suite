@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2 (快捷命令: vps)
-# 官方 SagerNet/sing-box 单核 + Hysteria2 Brutal/跳跃/混淆 + 双栈 IPv6 + 原生 WARP 解锁 + 聚合订阅
+# VPS 极简节点管理脚本 v2.1 (快捷命令: vps)
+# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS
+# 内置：双栈 IPv6 晚高峰专线 + BDP 动态网络调优 + 原生 WARP 解锁 + 一键网络体检 + GitHub 自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
+
+SCRIPT_VERSION="v2.1"
+REPO_RAW_URL="https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh"
 
 BASE_DIR="/etc/vps-proxy"
 BIN_PATH="/usr/local/bin/sing-box"
@@ -69,11 +73,11 @@ install_deps() {
   export DEBIAN_FRONTEND=noninteractive
   if command -v apt-get >/dev/null 2>&1; then
     apt-get update -y >/dev/null
-    apt-get install -y curl openssl jq tar ca-certificates qrencode iptables iproute2 python3 >/dev/null
+    apt-get install -y curl openssl jq tar ca-certificates qrencode iptables iproute2 python3 traceroute >/dev/null
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 >/dev/null
+    dnf install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute >/dev/null
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 >/dev/null
+    yum install -y curl openssl jq tar ca-certificates qrencode iptables iproute python3 traceroute >/dev/null
   fi
 }
 
@@ -93,25 +97,39 @@ install_sing_box() {
 }
 
 tune_bbr() {
-  info "配置 BBR + fq + 16MB TCP/UDP 缓冲区提速..."
+  local profile="${BDP_PROFILE:-asia}"
+  local max_buf="16777216" def_buf="1048576" tcp_def="87380" backlog="8192"
+  if [[ "${profile}" == "us" ]]; then
+    # 欧美高延迟/易丢包线路 BDP 调优：32MB TCP/UDP 缓冲区
+    max_buf="33554432"
+    def_buf="2097152"
+    tcp_def="131072"
+    backlog="16384"
+    info "应用 BDP 高延迟欧美档调优 (BBR + fq + 32MB TCP/UDP 缓冲)..."
+  else
+    info "应用 BDP 亚洲近距档调优 (BBR + fq + 16MB TCP/UDP 缓冲)..."
+  fi
   modprobe tcp_bbr 2>/dev/null || true
-  cat > "${SYSCTL_PATH}" <<'EOF'
+  cat > "${SYSCTL_PATH}" <<EOF
+# VPS Proxy BDP 网络调优 (档位: ${profile}，绝不替换系统内核，安全兼容甲骨文 ARM)
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
-net.core.rmem_default = 1048576
-net.core.wmem_default = 1048576
-net.ipv4.tcp_rmem = 4096 87380 16777216
-net.ipv4.tcp_wmem = 4096 65536 16777216
+net.core.rmem_max = ${max_buf}
+net.core.wmem_max = ${max_buf}
+net.core.rmem_default = ${def_buf}
+net.core.wmem_default = ${def_buf}
+net.ipv4.tcp_rmem = 4096 ${tcp_def} ${max_buf}
+net.ipv4.tcp_wmem = 4096 ${tcp_def} ${max_buf}
 net.ipv4.udp_rmem_min = 8192
 net.ipv4.udp_wmem_min = 8192
+net.core.netdev_max_backlog = ${backlog}
+net.core.somaxconn = 8192
 net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_slow_start_after_idle = 0
 EOF
   sysctl --system >/dev/null 2>&1 || sysctl -p "${SYSCTL_PATH}" >/dev/null 2>&1 || true
-  info "拥塞控制算法: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
+  info "拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown) | rmem_max: $(sysctl -n net.core.rmem_max 2>/dev/null || echo unknown)"
 }
 
 clear_hop() {
@@ -139,6 +157,7 @@ open_firewall() {
     ufw allow "${VLESS_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${HY2_PORT}/udp" >/dev/null 2>&1 || true
     ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
+    ufw allow "${ANYTLS_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${SUB_PORT}/tcp" >/dev/null 2>&1 || true
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       ufw allow "${HY2_HOP_START}:${HY2_HOP_END}/udp" >/dev/null 2>&1 || true
@@ -147,6 +166,7 @@ open_firewall() {
     firewall-cmd --permanent --add-port="${VLESS_PORT}/tcp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="${HY2_PORT}/udp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="${TUIC_PORT}/udp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port="${ANYTLS_PORT}/tcp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="${SUB_PORT}/tcp" >/dev/null 2>&1 || true
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       firewall-cmd --permanent --add-port="${HY2_HOP_START}-${HY2_HOP_END}/udp" >/dev/null 2>&1 || true
@@ -157,12 +177,21 @@ open_firewall() {
 
 ensure_v2_defaults() {
   NODE_PREFIX="${NODE_PREFIX:-SG}"
+  if [[ -z "${BDP_PROFILE:-}" ]]; then
+    if [[ "${NODE_PREFIX^^}" == "US" || "${NODE_PREFIX^^}" == "EU" ]]; then
+      BDP_PROFILE="us"
+    else
+      BDP_PROFILE="asia"
+    fi
+  fi
   SERVER_IPV6="${SERVER_IPV6:-$(detect_ipv6)}"
   IPV6_NODES_ENABLE="${IPV6_NODES_ENABLE:-1}"
   HY2_UP_MBPS="${HY2_UP_MBPS:-50}"
   HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-200}"
   HY2_OBFS_ENABLE="${HY2_OBFS_ENABLE:-0}"
   HY2_OBFS_PASS="${HY2_OBFS_PASS:-$(openssl rand -hex 12)}"
+  ANYTLS_PORT="${ANYTLS_PORT:-$(pick_free_port 54443)}"
+  ANYTLS_PASS="${ANYTLS_PASS:-$(openssl rand -hex 16)}"
   WARP_ENABLE="${WARP_ENABLE:-0}"
   WARP_PRIV_KEY="${WARP_PRIV_KEY:-}"
   WARP_IPV6="${WARP_IPV6:-}"
@@ -176,6 +205,7 @@ save_env() {
 SERVER_IP="${SERVER_IP}"
 SERVER_IPV6="${SERVER_IPV6}"
 NODE_PREFIX="${NODE_PREFIX}"
+BDP_PROFILE="${BDP_PROFILE}"
 IPV6_NODES_ENABLE="${IPV6_NODES_ENABLE}"
 UUID="${UUID}"
 VLESS_PORT="${VLESS_PORT}"
@@ -194,6 +224,8 @@ HY2_HOP_START="${HY2_HOP_START}"
 HY2_HOP_END="${HY2_HOP_END}"
 TUIC_PORT="${TUIC_PORT}"
 TUIC_PASS="${TUIC_PASS}"
+ANYTLS_PORT="${ANYTLS_PORT}"
+ANYTLS_PASS="${ANYTLS_PASS}"
 SELF_SNI="${SELF_SNI}"
 SUB_PORT="${SUB_PORT}"
 SUB_TOKEN="${SUB_TOKEN}"
@@ -262,13 +294,13 @@ PYEOF
 }
 
 render_configs() {
-  # 1. 构建 Hysteria2 可选 Salamander 混淆段
+  # 1. Hysteria2 可选 Salamander 混淆
   local hy2_obfs_json=""
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     hy2_obfs_json="\"obfs\": { \"type\": \"salamander\", \"password\": \"${HY2_OBFS_PASS}\" },"
   fi
 
-  # 2. 构建可选原生 WARP WireGuard Endpoint 与分流规则（专治低价美国 VPS 脏 IP 解锁 AI/流媒体）
+  # 2. 可选原生 WARP WireGuard Endpoint 与分流规则
   local warp_endpoints_json=""
   local warp_route_rule=""
   if [[ "${WARP_ENABLE}" == "1" && -n "${WARP_PRIV_KEY}" && -n "${WARP_IPV6}" ]]; then
@@ -295,7 +327,7 @@ WEOF
     warp_route_rule='{ "domain_suffix": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "anthropic.com", "claude.ai", "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "netflix.com", "nflxvideo.net", "ip.sb"], "action": "route", "outbound": "warp-out" },'
   fi
 
-  # 3. 生成 sing-box 1.12+ 服务端配置
+  # 3. 生成 sing-box 1.12+ 服务端配置（4 协议常开：Reality + Hy2 + TUIC + AnyTLS）
   cat > "${CONFIG_FILE}" <<EOF
 {
   "log": { "level": "warn", "timestamp": true },
@@ -352,6 +384,20 @@ WEOF
         "certificate_path": "${CERT_FILE}",
         "key_path": "${KEY_FILE}"
       }
+    },
+    {
+      "type": "anytls",
+      "tag": "anytls",
+      "listen": "::",
+      "listen_port": ${ANYTLS_PORT},
+      "users": [{ "name": "default", "password": "${ANYTLS_PASS}" }],
+      "padding_scheme": [],
+      "tls": {
+        "enabled": true,
+        "server_name": "${SELF_SNI}",
+        "certificate_path": "${CERT_FILE}",
+        "key_path": "${KEY_FILE}"
+      }
     }
   ],
 ${warp_endpoints_json}
@@ -373,6 +419,7 @@ EOF
   local n_vless="${p}-Reality-日常稳定"
   local n_hy2="${p}-Hy2-视频极速"
   local n_tuic="${p}-TUIC-秒开备用"
+  local n_anytls="${p}-AnyTLS-抗封备用"
   local n_vless_v6="${p}-Reality-IPv6晚高峰"
   local n_hy2_v6="${p}-Hy2-IPv6极速"
 
@@ -385,11 +432,12 @@ EOF
   fi
   local bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
 
-  # 5. 生成 Shadowrocket 节点链接与 Base64 聚合订阅
+  # 5. Shadowrocket 链接与 Base64 订阅
   cat > "${LINKS_FILE}" <<EOF
 vless://${UUID}@${SERVER_IP}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#$(urlencode "${n_vless}")
 hysteria2://${HY2_PASS}@${SERVER_IP}:${HY2_PORT}?insecure=1&sni=${SELF_SNI}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
 tuic://${UUID}:${TUIC_PASS}@${SERVER_IP}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${SELF_SNI}&udp_relay_mode=native&allow_insecure=1#$(urlencode "${n_tuic}")
+anytls://${ANYTLS_PASS}@${SERVER_IP}:${ANYTLS_PORT}/?sni=${SELF_SNI}&insecure=1#$(urlencode "${n_anytls}")
 EOF
 
   local has_v6="0"
@@ -402,7 +450,7 @@ EOF
   fi
   base64 -w 0 "${LINKS_FILE}" > "${SUB_FILE}" 2>/dev/null || base64 "${LINKS_FILE}" | tr -d '\n' > "${SUB_FILE}"
 
-  # 6. 生成 Clash Verge Rev / Mihomo YAML（带 Brutal 带宽 + 可选混淆 + 可选 IPv6 晚高峰节点）
+  # 6. Clash Verge Rev / Mihomo YAML
   cat > "${CLASH_FILE}" <<EOF
 mixed-port: 7897
 allow-lan: false
@@ -488,9 +536,21 @@ EOF
     congestion-controller: bbr
     sni: ${SELF_SNI}
     skip-cert-verify: true
+
+  - name: ${n_anytls}
+    type: anytls
+    server: ${SERVER_IP}
+    port: ${ANYTLS_PORT}
+    password: ${ANYTLS_PASS}
+    client-fingerprint: chrome
+    udp: true
+    idle-session-check-interval: 30
+    idle-session-timeout: 30
+    sni: ${SELF_SNI}
+    skip-cert-verify: true
 EOF
 
-  local all_names="${n_vless}, ${n_hy2}, ${n_tuic}"
+  local all_names="${n_vless}, ${n_hy2}, ${n_tuic}, ${n_anytls}"
   if [[ "${has_v6}" == "1" ]]; then
     all_names="${all_names}, ${n_vless_v6}, ${n_hy2_v6}"
     cat >> "${CLASH_FILE}" <<EOF
@@ -605,14 +665,14 @@ show_nodes() {
   local sr_qr="sub://$(printf '%s' "${sub_sr}" | base64 -w 0 2>/dev/null || printf '%s' "${sub_sr}" | base64 | tr -d '\n')#${NODE_PREFIX}-VPS"
 
   echo ""
-  echo -e "${CYAN}==================== 多设备一键聚合订阅 (v2) ====================${NC}"
+  echo -e "${CYAN}=================== 多设备一键聚合订阅 (${SCRIPT_VERSION}) ===================${NC}"
   echo -e "${GREEN}★ 通用聚合订阅（Windows/Mac Clash & iPhone 小火箭全用这 1 个）:${NC}"
   echo -e "  ${YELLOW}${sub_auto}${NC}"
   echo -e "  Clash 专用: ${sub_clash}"
   echo -e "  小火箭专用: ${sub_sr}"
   echo ""
-  echo -e "${CYAN}------------------------ 节点与提速参数 ------------------------${NC}"
-  echo -e "地区前缀 / IPv4 : ${GREEN}${NODE_PREFIX}${NC} / ${GREEN}${SERVER_IP}${NC}"
+  echo -e "${CYAN}------------------------- 节点与提速参数 -------------------------${NC}"
+  echo -e "地区 / BDP 档位 : ${GREEN}${NODE_PREFIX}${NC} / ${GREEN}${BDP_PROFILE}${NC} | IPv4: ${GREEN}${SERVER_IP}${NC}"
   if [[ "${IPV6_NODES_ENABLE}" == "1" && -n "${SERVER_IPV6}" ]]; then
     echo -e "IPv6 晚高峰通道 : ${GREEN}已开启${NC} (${SERVER_IPV6})"
   else
@@ -621,6 +681,7 @@ show_nodes() {
   echo -e "1) ${NODE_PREFIX}-Reality-日常稳定 : TCP ${GREEN}${VLESS_PORT}${NC} (SNI: ${REALITY_SNI})"
   echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
   echo -e "3) ${NODE_PREFIX}-TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
+  echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${SELF_SNI})"
   if [[ "${WARP_ENABLE}" == "1" ]]; then
     echo -e "WARP AI/流媒体解锁: ${GREEN}已开启${NC} (Endpoint: ${WARP_ENDPOINT}:2408)"
   else
@@ -634,20 +695,137 @@ show_nodes() {
   fi
 }
 
+classify_route() {
+  local out="$1"
+  if echo "${out}" | grep -qE "59\.43\."; then echo "电信 CN2 GIA/GT (优质)"
+  elif echo "${out}" | grep -qE "202\.97\."; then echo "电信 163 骨干网 (普通)"
+  elif echo "${out}" | grep -qE "218\.105\.|210\.51\.|9929"; then echo "联通 AS9929 (优质)"
+  elif echo "${out}" | grep -qE "219\.158\."; then echo "联通 4837 (普通/良好)"
+  elif echo "${out}" | grep -qE "223\.120\.|221\.183\."; then echo "移动 CMI/CMIN2 (直连/良好)"
+  else echo "国际中转/普通线路"
+  fi
+}
+
+do_check() {
+  echo ""
+  echo -e "${CYAN}=================== VPS 一键精准网络体检 ===================${NC}"
+  # 1. 内核与加速参数
+  echo -e "${YELLOW}[1/4] 系统与内核调优状态${NC}"
+  echo "  内核版本 : $(uname -r) ($(uname -m))"
+  echo "  拥塞控制 : $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown) | 队列: $(sysctl -n net.core.default_qdisc 2>/dev/null || echo unknown)"
+  echo "  缓冲上限 : rmem_max=$(( $(sysctl -n net.core.rmem_max 2>/dev/null || echo 0) / 1048576 ))MB / wmem_max=$(( $(sysctl -n net.core.wmem_max 2>/dev/null || echo 0) / 1048576 ))MB"
+
+  # 2. 双栈 IP 与归属
+  echo -e "\n${YELLOW}[2/4] 公网双栈与归属信息${NC}"
+  local ip4 ip6 ipinfo
+  ip4="$(detect_ipv4)"
+  ip6="$(detect_ipv6)"
+  ipinfo="$(curl -4 -fsSL --max-time 6 https://ipinfo.io/json 2>/dev/null || true)"
+  if [[ -n "${ipinfo}" ]]; then
+    echo "  IPv4 地址: ${ip4} ($(echo "${ipinfo}" | jq -r '[.country, .city, .org] | join(" / ")' 2>/dev/null || echo unknown))"
+  else
+    echo "  IPv4 地址: ${ip4:-无}"
+  fi
+  echo "  IPv6 地址: ${ip6:-无 (仅 IPv4)}"
+
+  # 3. AI 与流媒体原生解锁探测
+  echo -e "\n${YELLOW}[3/4] AI 与流媒体原生解锁检测 (IPv4 直出)${NC}"
+  local need_warp=0
+  local code_oai code_gem code_cla code_nf1 code_nf2
+  code_oai="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://chatgpt.com 2>/dev/null || echo 000)"
+  code_gem="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://gemini.google.com 2>/dev/null || echo 000)"
+  code_cla="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://claude.ai 2>/dev/null || echo 000)"
+  code_nf1="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/81280792 2>/dev/null || echo 000)"
+  code_nf2="$(curl -4 -s -o /dev/null -w '%{http_code}' --max-time 6 -A 'Mozilla/5.0' https://www.netflix.com/title/70143836 2>/dev/null || echo 000)"
+
+  if [[ "${code_oai}" == "200" || "${code_oai}" == "301" || "${code_oai}" == "302" || "${code_oai}" == "307" ]]; then
+    echo -e "  ChatGPT  : ${GREEN}原生可访问${NC} (HTTP ${code_oai})"
+  else
+    echo -e "  ChatGPT  : ${RED}受限/风控${NC} (HTTP ${code_oai})"; need_warp=1
+  fi
+  if [[ "${code_gem}" == "200" || "${code_gem}" == "301" || "${code_gem}" == "302" ]]; then
+    echo -e "  Gemini   : ${GREEN}原生可访问${NC} (HTTP ${code_gem})"
+  else
+    echo -e "  Gemini   : ${RED}受限${NC} (HTTP ${code_gem})"; need_warp=1
+  fi
+  if [[ "${code_cla}" == "200" || "${code_cla}" == "301" || "${code_cla}" == "302" || "${code_cla}" == "307" ]]; then
+    echo -e "  Claude   : ${GREEN}原生可访问${NC} (HTTP ${code_cla})"
+  else
+    echo -e "  Claude   : ${YELLOW}可能风控/需验证${NC} (HTTP ${code_cla})"
+  fi
+  if [[ "${code_nf2}" == "200" ]]; then
+    echo -e "  Netflix  : ${GREEN}完整解锁非自制剧${NC}"
+  elif [[ "${code_nf1}" == "200" ]]; then
+    echo -e "  Netflix  : ${YELLOW}仅解锁自制剧${NC}"
+  else
+    echo -e "  Netflix  : ${RED}未解锁${NC} (HTTP ${code_nf1}/${code_nf2})"
+  fi
+
+  # 4. 三网回程路由 + 丢包 + 国际出口单线程测速
+  echo -e "\n${YELLOW}[4/4] 三网回程路由、延迟丢包与单线程出口测速${NC}"
+  local targets=("广州电信|202.96.128.86" "上海联通|210.22.70.3" "北京移动|221.179.155.161")
+  local item label tip tr_out rtype ping_stat
+  for item in "${targets[@]}"; do
+    label="${item%%|*}"
+    tip="${item##*|}"
+    ping_stat="$(ping -4 -c 4 -i 0.3 -W 2 "${tip}" 2>/dev/null | tail -n 2 | tr '\n' ' ' | sed 's/.*\([0-9]*% packet loss\).*=\s*\([0-9.]*\)\/\([0-9.]*\).*/丢包:\1 均延:\3ms/' || echo 'ping超时')"
+    if command -v traceroute >/dev/null 2>&1; then
+      tr_out="$(traceroute -4 -n -m 12 -w 1 -q 1 "${tip}" 2>/dev/null || true)"
+      rtype="$(classify_route "${tr_out}")"
+    else
+      rtype="未装traceroute"
+    fi
+    echo "  ${label} (${tip}): ${rtype} | ${ping_stat}"
+  done
+
+  local dl_bps dl_mbps
+  dl_bps="$(curl -4 -s -o /dev/null -w '%{speed_download}' --max-time 12 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || echo 0)"
+  dl_mbps="$(python3 -c "print(f'{float(${dl_bps})*8/1000000:.1f}')" 2>/dev/null || echo 0)"
+  echo -e "  Cloudflare 25MB 单线程测速: ${GREEN}${dl_mbps} Mbps${NC}"
+
+  # 总结优化建议
+  echo -e "\n${CYAN}>>> 针对本机的优化建议 <<<${NC}"
+  if [[ "${need_warp}" == "1" ]]; then
+    echo -e "  • ${YELLOW}检测到部分 AI 原生受限，建议在菜单按 6 开启原生 WARP 分流解锁。${NC}"
+  else
+    echo -e "  • ${GREEN}AI 原生解锁干净，无需开启 WARP（原生直出延迟最低）。${NC}"
+  fi
+  if [[ -n "${ip6}" ]]; then
+    echo -e "  • ${GREEN}本机支持公网 IPv6，晚高峰建议优先测试「IPv6晚高峰 / Hy2-IPv6极速」节点。${NC}"
+  fi
+  echo -e "  • 若晚高峰丢包高，主力用 Hy2 (Brutal)；若 UDP 被限速，进菜单 5 开启 Salamander 混淆或切 Reality/AnyTLS。"
+}
+
+do_self_update() {
+  info "正在从 GitHub 拉取最新版 vps.sh (${REPO_RAW_URL})..."
+  local tmp_script
+  tmp_script="$(mktemp)"
+  trap 'rm -rf "${tmp_script}"' RETURN
+  curl -fsSL --max-time 15 "${REPO_RAW_URL}" -o "${tmp_script}"
+  if ! bash -n "${tmp_script}"; then
+    err "下载的新脚本语法校验未通过，已中止更新"
+    return 1
+  fi
+  install -m 755 "${tmp_script}" "${CLI_PATH}"
+  info "脚本已更新完毕，正在执行无损同步..."
+  exec "${CLI_PATH}" --upgrade
+}
+
 do_install() {
   install_deps
   install_sing_box
-  tune_bbr
 
   SERVER_IP="$(detect_ipv4)"
   [[ -n "${SERVER_IP}" ]] || { err "自动获取公网 IPv4 失败"; exit 1; }
   SERVER_IPV6="$(detect_ipv6)"
 
   NODE_PREFIX="SG"
+  BDP_PROFILE="asia"
   IPV6_NODES_ENABLE="1"
   VLESS_PORT="$(pick_free_port 443)"
   HY2_PORT="$(pick_free_port 34443)"
   TUIC_PORT="$(pick_free_port 44443)"
+  ANYTLS_PORT="$(pick_free_port 54443)"
   SUB_PORT="$(pick_free_port 38443)"
   SUB_TOKEN="$(openssl rand -hex 16)"
   REALITY_SNI="www.apple.com"
@@ -665,6 +843,8 @@ do_install() {
   WARP_RESERVED="[0, 0, 0]"
   WARP_ENDPOINT="162.159.192.1"
 
+  tune_bbr
+
   UUID="$("${BIN_PATH}" generate uuid)"
   local kp
   kp="$("${BIN_PATH}" generate reality-keypair)"
@@ -673,6 +853,7 @@ do_install() {
   SHORT_ID="$(openssl rand -hex 8)"
   HY2_PASS="$(openssl rand -hex 16)"
   TUIC_PASS="$(openssl rand -hex 16)"
+  ANYTLS_PASS="$(openssl rand -hex 16)"
 
   mkdir -p "${BASE_DIR}"
   openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -685,13 +866,16 @@ do_install() {
   open_firewall
   setup_systemd
 
-  info "v2 全自动部署完成！以后随时输入 ${GREEN}vps${NC} 打开管理面板。"
+  info "${SCRIPT_VERSION} 全自动部署完成！以后随时输入 ${GREEN}vps${NC} 打开管理面板。"
   show_nodes
 }
 
 do_upgrade() {
   load_env || { do_install; return 0; }
-  info "检测到已有部署，执行无损升级至 v2（保留原有端口、密钥与聚合订阅链接）..."
+  info "检测到已有部署，执行无损升级至 ${SCRIPT_VERSION}（保留原有端口、密钥与聚合订阅链接）..."
+  if ! command -v traceroute >/dev/null 2>&1; then
+    install_deps
+  fi
   tune_bbr
   if [[ -z "${SERVER_IPV6}" ]]; then
     SERVER_IPV6="$(detect_ipv6)"
@@ -701,7 +885,7 @@ do_upgrade() {
   apply_hop
   open_firewall
   setup_systemd
-  info "无损升级完成！已激活 Hysteria2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps) 与双栈 IPv6 通道。"
+  info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
   info "请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
   show_nodes
 }
@@ -782,8 +966,9 @@ do_sub_manage() {
 do_modify() {
   load_env || return 1
   echo ""
-  echo "当前: 地区=${NODE_PREFIX} | IPv6通道=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT}(${REALITY_SNI}) | Hy2=${HY2_PORT}(Brutal ${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT}"
+  echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
   read -r -p "节点地区前缀 (如 SG / US) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
+  read -r -p "BDP 缓冲调优档位 (asia=16M / us=32M高延迟美机) [${BDP_PROFILE}]: " v && BDP_PROFILE="${v:-${BDP_PROFILE}}"
   read -r -p "启用 IPv6 晚高峰专属节点 (1开/0关) [${IPV6_NODES_ENABLE}]: " v && IPV6_NODES_ENABLE="${v:-${IPV6_NODES_ENABLE}}"
   read -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
   read -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
@@ -797,7 +982,8 @@ do_modify() {
   read -r -p "Reality SNI [${REALITY_SNI}]: " v && REALITY_SNI="${v:-${REALITY_SNI}}"
   read -r -p "Hy2 UDP 主端口 [${HY2_PORT}]: " v && HY2_PORT="${v:-${HY2_PORT}}"
   read -r -p "TUIC UDP 端口 [${TUIC_PORT}]: " v && TUIC_PORT="${v:-${TUIC_PORT}}"
-  save_env; render_configs; apply_hop; open_firewall; setup_systemd
+  read -r -p "AnyTLS TCP 端口 [${ANYTLS_PORT}]: " v && ANYTLS_PORT="${v:-${ANYTLS_PORT}}"
+  save_env; tune_bbr; render_configs; apply_hop; open_firewall; setup_systemd
   info "已更新！所有设备点一下「更新订阅」即可自动同步"; show_nodes
 }
 
@@ -819,20 +1005,21 @@ show_menu() {
     if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then st="${GREEN}运行中${NC}"; fi
     if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then sst="${GREEN}运行中${NC}"; fi
     echo ""
-    echo -e "${CYAN}========= VPS 极简节点管理 v2 (快捷命令: vps) =========${NC}"
+    echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: vps) =========${NC}"
     echo -e "节点内核: ${st}   |   聚合订阅服务: ${sst}"
-    echo "1. 全新一键安装 / 重置（3 协议 + Brutal + IPv6 + 聚合订阅）"
+    echo "1. 全新一键安装 / 重置（4 协议 + Brutal + IPv6 + 聚合订阅）"
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
     echo "3. 查看单节点链接 / 打印 Clash YAML"
     echo "4. 订阅服务开关 / 重置私密订阅链接"
-    echo "5. 性能与参数调优（Brutal 带宽 / 混淆 / IPv6 / 地区 / 端口）"
+    echo "5. 性能与参数调优（BDP档位 / Brutal / 混淆 / IPv6 / 地区 / 端口）"
     echo "6. WARP 原生解锁管理（廉价美机解锁 GPT / Gemini / Netflix）"
-    echo "7. 更新 sing-box 官方最新内核"
-    echo "8. 查看运行状态与日志 / 重启服务"
-    echo "9. 彻底卸载"
+    echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
+    echo "8. 更新 vps 管理脚本（GitHub）或更新 sing-box 内核"
+    echo "9. 查看运行状态与日志 / 重启服务"
+    echo "10. 彻底卸载"
     echo "0. 退出"
-    echo -e "${CYAN}=======================================================${NC}"
-    read -r -p "请输入数字 [0-9]: " c
+    echo -e "${CYAN}===========================================================${NC}"
+    read -r -p "请输入数字 [0-10]: " c
     case "${c}" in
       1) do_install ;;
       2) show_nodes ;;
@@ -840,11 +1027,22 @@ show_menu() {
       4) do_sub_manage ;;
       5) do_modify ;;
       6) do_warp_manage ;;
-      7) install_sing_box; if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi ;;
-      8) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
-      9) do_uninstall; exit 0 ;;
+      7) do_check ;;
+      8)
+        echo "  a. 从 GitHub 更新 vps 管理脚本本身（无损同步）"
+        echo "  b. 更新官方 sing-box 最新内核"
+        read -r -p "请选择 [a/b]: " uc
+        if [[ "${uc,,}" == "a" ]]; then
+          do_self_update
+        elif [[ "${uc,,}" == "b" ]]; then
+          install_sing_box
+          if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
+        fi
+        ;;
+      9) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      10) do_uninstall; exit 0 ;;
       0) exit 0 ;;
-      *) warn "请输入 0-9" ;;
+      *) warn "请输入 0-10" ;;
     esac
   done
 }
@@ -865,6 +1063,14 @@ case "${1:-}" in
     ;;
   --upgrade)
     do_upgrade
+    exit 0
+    ;;
+  --check)
+    do_check
+    exit 0
+    ;;
+  --self-update)
+    do_self_update
     exit 0
     ;;
   --setup)
