@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.5.2 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.5.3 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
 # 内置：防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + SIGHUP热重载 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新 + 聚合订阅
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.5.2"
+SCRIPT_VERSION="v2.5.3"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -162,7 +162,8 @@ MaxRetentionSec=14day"
 }
 
 pick_best_sni() {
-  local candidates=("swdist.apple.com" "itunes.apple.com" "www.icloud.com" "addons.mozilla.org" "dl.google.com" "www.apple.com")
+  # 仅在低扎堆 TLS 1.3 + H2 域名池中优选最快的（www.apple.com 仅作为全部不可达时的兜底）
+  local candidates=("swdist.apple.com" "itunes.apple.com" "gateway.icloud.com" "www.icloud.com" "addons.mozilla.org" "dl.google.com")
   local best="www.apple.com" best_ms=99999 cand t_sec t_ms code
   for cand in "${candidates[@]}"; do
     local out
