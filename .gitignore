@@ -5,6 +5,13 @@
 *.key
 *.pem
 *.crt
+*.tar.gz
+env
+links.txt
+sub.txt
+clash.yaml
+config.json
+cert_watchdog.state
 profiles.yaml
 verge.yaml
 clash-verge.yaml

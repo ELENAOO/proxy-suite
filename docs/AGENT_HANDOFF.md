@@ -12,19 +12,13 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-06）
-1. **VPS 端重构与 v2.8.0 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
-   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征、`tfo: false` + `min-idle-session: 0` 防 EOF），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6，并新增**可选 Cloudflare CDN 复活甲兜底节点**（菜单 `11 → 4` / `sb --cdn`，VLESS+WS+TLS 过 CF 橙云 `2053/2083/8443` 等端口，支持复用 `CF_Token` 自动签独立真证书）。
-   - **老牌机场级自适应聚合订阅**：`vps-sub` 双栈防卡死 HTTPS 服务全面支持 `GET`/`HEAD`、`User-Agent` 智能客户端识别（含 `?target=` 覆写与旧 `/clash.yaml`、`/sub.txt` 兼容）、`Content-Disposition` 自动命名（菜单 `4 → 4` 可自定义）、`Cache-Control: no-store`、`Profile-Update-Interval: 24` 自动定时刷新与 `Subscription-Userinfo` 实时流量进度条。
-   - **实时月流量统计与手动校准（菜单 `12` / `sb --traffic`）**：集成轻量 `vnstat` 跨重启按月/自定义重置日统计出站流量（默认 `10240 GB` / 每月 `1` 号），支持手动校准云商后台真实已用 GB（下周期自动归零），并通过 `Subscription-Userinfo` 响应头在 Clash Verge Rev、Shadowrocket 与 `sb` 顶部四端同步原生显示剩余流量进度条。
-   - **一键绑定域名与真 TLS 证书（菜单 `11` / `sb --bind-domain`）**：通过 `acme.sh` + Cloudflare DNS-01 自动签发与 60 天静默续签 Let's Encrypt ECC-256 证书，彻底消除 `skip-cert-verify` 自签特征（主力直连域名仅需添加单条灰云 `A` 记录，避免被宽带 IPv6 阻断）。
-   - **安全与隐私加固**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号）与 `ip_is_private`（防内网/云元数据探测）；服务端 DNS 升级为原生加密 DoH（`1.1.1.1` / `8.8.8.8`）；低扎堆 Reality SNI 自动优选（排除 `www.apple.com` 扎堆池，当前新加坡实测已优选 `addons.mozilla.org`）；新增 **菜单 `10` / `sb --harden`** 一键部署 `fail2ban` + 无人值守安全补丁 + `journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
-   - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）** + **菜单 `8` / `sb --self-update`** 通过 `commits/main.atom` 实时拉取最新 SHA 穿透 GitHub Raw 缓存；服务端 `config.json` 未变时自动跳过重载。
-   - **客户端全端升级（节点用途解耦 + 大文件防偷跑直连 + CDN 隔离）**：
-     - Clash Verge Rev `Script.js` 实现 **用途解耦分组**：`🚀 节点选择`（默认 `⚡ 自动测速`，自动隔离 CDN 复活甲）、`🤖 AI 专用`（默认 `🛡️ 稳定防跳IP` 优先主力 IPv4，末尾 CDN 兜底）、`📺 影音流媒体`（默认 `🎬 极速流媒体` 优先 `Hy2`/`TUIC` 大带宽，覆盖 YouTube/Netflix/Disney+/Twitch/Spotify）；
-     - 新增 **大文件防偷跑直连**（Apple 系统更新/App Store、Windows Update、Steam 游戏本体下载 CDN 均直连满速，Steam 商店社区仍走代理）；
-     - `Script.js` 自动从当前订阅提取自建 VPS 的服务器 IPv4/IPv6 加入直连规则（零硬编码敏感 IP，彻底杜绝重启 `sing-box` 时 FinalShell SSH 断连），并支持命中 `>= 2` 个地区自动展开完整地区分组；
-     - `Merge.yaml` 补齐 `unified-delay: true`、`find-process-mode: strict`、`store-fake-ip: true`，`Script.js` 自动节点级注入 `client-fingerprint: chrome`（兼容 Mihomo v1.19+）并精准拦截 YouTube UDP 443 QUIC 抢跑；
-     - iPhone `shadowrocket/MyRule.conf` 同步实现用途解耦（`🛡️ 稳定防跳IP` + `🎬 极速流媒体` + `⚡ 自动测速` 隔离 CDN 兜底），补齐 Netflix/Disney+/Twitch 走 `📺 影音流媒体`，维持 `FINAL,DIRECT` 底线并支持远程一键拉取更新。
+1. **VPS 端重构与 v2.9.0 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` 默认自适应 BBR 兼容千兆家宽/校园网/5G + `TUIC v5` + `AnyTLS` 官方 `stop=8` 填充抗特征），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6，并支持**可选 Cloudflare CDN 复活甲兜底节点**（菜单 `11 → 4` / `sb --cdn`，独立 `CDN_UUID`，含云商安全列表端口提醒）。
+   - **安全、权限与稳定性全面加固**：修复 `RETURN` trap 退出 Bug、修复 `iptables` 重复插规则与默认 `DROP` 漏放行、修复 `sing-box` 在 DNS `resolve` 前后双层拦截 `ip_is_private`、全量 YAML 字符串加引号防纯数字 `short-id` 炸订阅、新机先安装 `sb` 再启 systemd、更新内核前先校验配置、菜单 `1` 重置二次确认、`/etc/vps-proxy` 收紧 `0700`/`0600`、隐藏 `SUB_TOKEN` 出进程命令行、`vps-sub` 加 systemd 沙盒 + 并发连接上限 + `vnstat` 15 秒缓存并尊重用户手动关闭状态、升级与体检自动检测公网 IP 变动。
+   - **证书续签巡检与多端告警推送（菜单 `11 → 6` / `sb --cert-notify` / `sb --cert-watchdog`）**：每日零常驻 cron 静默巡检主力及 CDN 证书到期日，剩 ≤ 25 天自动抢救失败后推送告警，支持 **Telegram Bot / iPhone Bark / 企业微信群机器人**，消息头固定附带自定义机器备注名（如 `[新加坡甲骨文]`）便于多机区分。
+   - **客户端全端升级（跨网络与校园网专项优化）**：
+     - Clash Verge Rev `Script.js` 实现 **用途解耦 + 校园网禁 UDP 自动回退 TCP**（`📺 影音自动` `fallback` 优先 `🎬 极速流媒体`、UDP 失效自动切 `⚡ 自动测速` TCP）、全部测速换 `https://www.gstatic.com/generate_204` 防认证页劫持、8 规则集改经 `proxy: "🚀 节点选择"` 直拉 GitHub 官方源、彻底消除空地区/非亚洲前缀误入 `DIRECT` 的 Bug、大文件防偷跑直连（Apple/Windows/Steam 下载 CDN），`dns_config.yaml` 收紧仅监听 `127.0.0.1:1053`；
+     - iPhone `shadowrocket/MyRule.conf` 同步升级 HTTPS 测速、校园网 UDP→TCP 回退（`🎬 极速流媒体` 覆盖 `Hy2|Hysteria|TUIC|Reality`）、全规则集切 GitHub 官方源 + 核心域名内置兜底（含 Meta Muse AI）+ `FINAL,DIRECT` 前挂载 Loyalsoldier `gfw.txt`（零国内银行/炒股/微信域名）。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

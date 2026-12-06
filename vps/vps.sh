@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.8.0 (快捷命令: sb)
-# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
-# 内置：Cloudflare域名真TLS证书与双栈自适应HTTPS订阅(自动命名/定时刷新/HEAD支持) + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
+# VPS 极简节点管理脚本 v2.9.0 (快捷命令: sb)
+# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR/可选Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
+# 内置：Cloudflare域名真TLS证书与双栈自适应HTTPS订阅(沙盒隔离/缓存限流/自动命名/HEAD支持) + 证书续签失败多端推送告警(带机器标识) + 实时月流量进度条与手动校准 + 防BT封号与解析前后双层内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.8.0"
+SCRIPT_VERSION="v2.9.0"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -32,6 +32,7 @@ TLS_CERT_FILE="${BASE_DIR}/fullchain.pem"
 TLS_KEY_FILE="${BASE_DIR}/privkey.pem"
 CDN_CERT_FILE="${BASE_DIR}/cdn-fullchain.pem"
 CDN_KEY_FILE="${BASE_DIR}/cdn-privkey.pem"
+CERT_STATE_FILE="${BASE_DIR}/cert_watchdog.state"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 info() { echo -e "${GREEN}[INFO]${NC} $*"; }
@@ -121,7 +122,7 @@ ensure_vnstat() {
 }
 
 install_sing_box() {
-  local arch ver url tmpdir
+  local arch ver url tmpdir new_bin
   arch="$(detect_arch)"
   info "获取 SagerNet/sing-box 官方最新稳定版 (${arch})..."
   # 优先从无限流的 releases.atom 获取稳定版号，GitHub REST API 作为兜底（防廉价共享 IP 限流 403）
@@ -134,10 +135,21 @@ install_sing_box() {
   [[ -n "${ver}" && "${ver}" != "null" ]] || { err "拉取 sing-box 版本失败，请检查 VPS 网络"; exit 1; }
   url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/sing-box-${ver}-linux-${arch}.tar.gz"
   tmpdir="$(mktemp -d)"
-  trap 'rm -rf "${tmpdir}"' RETURN
-  curl -fsSL "${url}" -o "${tmpdir}/sb.tar.gz"
-  tar -xzf "${tmpdir}/sb.tar.gz" -C "${tmpdir}"
-  install -m 755 "${tmpdir}/sing-box-${ver}-linux-${arch}/sing-box" "${BIN_PATH}"
+  if ! curl -fsSL "${url}" -o "${tmpdir}/sb.tar.gz" || ! tar -xzf "${tmpdir}/sb.tar.gz" -C "${tmpdir}"; then
+    rm -rf "${tmpdir}"
+    err "下载或解压 sing-box 失败，已保留原内核未改动"
+    return 1
+  fi
+  new_bin="${tmpdir}/sing-box-${ver}-linux-${arch}/sing-box"
+  if [[ -f "${CONFIG_FILE}" ]]; then
+    if ! "${new_bin}" check -c "${CONFIG_FILE}"; then
+      rm -rf "${tmpdir}"
+      err "新版 sing-box (${ver}) 无法通过现有配置校验，已中止覆盖并保留原内核！"
+      return 1
+    fi
+  fi
+  install -m 755 "${new_bin}" "${BIN_PATH}"
+  rm -rf "${tmpdir}"
   info "内核已就绪: $("${BIN_PATH}" version | head -n 1)"
 }
 
@@ -238,16 +250,30 @@ apply_hop() {
   fi
 }
 
+clear_firewall_allow() {
+  local bin
+  for bin in iptables ip6tables; do
+    command -v "${bin}" >/dev/null 2>&1 || continue
+    "${bin}" -S INPUT 2>/dev/null | grep "vps-allow" | sed 's/^-A /-D /' | xargs -r -L 1 "${bin}" 2>/dev/null || true
+  done
+}
+
 iptables_allow_before_reject() {
   local bin="$1" proto="$2" port="$3"
   command -v "${bin}" >/dev/null 2>&1 || return 0
-  if "${bin}" -C INPUT -p "${proto}" --dport "${port}" -j ACCEPT 2>/dev/null; then
+  if "${bin}" -C INPUT -p "${proto}" --dport "${port}" -m comment --comment "vps-allow" -j ACCEPT 2>/dev/null \
+    || "${bin}" -C INPUT -p "${proto}" --dport "${port}" -j ACCEPT 2>/dev/null; then
     return 0
   fi
-  local line_num
+  local line_num policy
   line_num="$("${bin}" -L INPUT --line-numbers -n 2>/dev/null | awk '$2=="REJECT" || $2=="DROP" {print $1; exit}')"
   if [[ -n "${line_num}" ]]; then
     "${bin}" -I INPUT "${line_num}" -p "${proto}" --dport "${port}" -m comment --comment "vps-allow" -j ACCEPT 2>/dev/null || true
+  else
+    policy="$("${bin}" -S INPUT 2>/dev/null | awk '/^-P INPUT/ {print $3; exit}')"
+    if [[ "${policy}" == "DROP" ]]; then
+      "${bin}" -A INPUT -p "${proto}" --dport "${port}" -m comment --comment "vps-allow" -j ACCEPT 2>/dev/null || true
+    fi
   fi
 }
 
@@ -277,22 +303,24 @@ open_firewall() {
       firewall-cmd --permanent --add-port="${HY2_HOP_START}-${HY2_HOP_END}/udp" >/dev/null 2>&1 || true
     fi
     firewall-cmd --reload >/dev/null 2>&1 || true
+  else
+    # 仅在未启用 ufw/firewalld 时管理裸 iptables（甲骨文 OCI 默认场景）：先清理旧 vps-allow 规则防重复累加，再按当前端口重建
+    clear_firewall_allow
+    local bin
+    for bin in iptables ip6tables; do
+      iptables_allow_before_reject "${bin}" tcp "${VLESS_PORT}"
+      iptables_allow_before_reject "${bin}" udp "${HY2_PORT}"
+      iptables_allow_before_reject "${bin}" udp "${TUIC_PORT}"
+      iptables_allow_before_reject "${bin}" tcp "${ANYTLS_PORT}"
+      iptables_allow_before_reject "${bin}" tcp "${SUB_PORT}"
+      if [[ "${CDN_ENABLE:-0}" == "1" ]]; then
+        iptables_allow_before_reject "${bin}" tcp "${CDN_PORT}"
+      fi
+      if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
+        iptables_allow_before_reject "${bin}" udp "${HY2_HOP_START}:${HY2_HOP_END}"
+      fi
+    done
   fi
-  # 防甲骨文 OCI / 廉价机裸 iptables INPUT 链默认 REJECT/DROP 拦截：插队放行在 REJECT 之前
-  local bin
-  for bin in iptables ip6tables; do
-    iptables_allow_before_reject "${bin}" tcp "${VLESS_PORT}"
-    iptables_allow_before_reject "${bin}" udp "${HY2_PORT}"
-    iptables_allow_before_reject "${bin}" udp "${TUIC_PORT}"
-    iptables_allow_before_reject "${bin}" tcp "${ANYTLS_PORT}"
-    iptables_allow_before_reject "${bin}" tcp "${SUB_PORT}"
-    if [[ "${CDN_ENABLE:-0}" == "1" ]]; then
-      iptables_allow_before_reject "${bin}" tcp "${CDN_PORT}"
-    fi
-    if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
-      iptables_allow_before_reject "${bin}" udp "${HY2_HOP_START}:${HY2_HOP_END}"
-    fi
-  done
 }
 
 ensure_v2_defaults() {
@@ -306,6 +334,7 @@ ensure_v2_defaults() {
   fi
   SERVER_IPV6="${SERVER_IPV6:-$(detect_ipv6)}"
   IPV6_NODES_ENABLE="${IPV6_NODES_ENABLE:-1}"
+  HY2_CC_MODE="${HY2_CC_MODE:-bbr}"
   HY2_UP_MBPS="${HY2_UP_MBPS:-50}"
   HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-200}"
   HY2_OBFS_ENABLE="${HY2_OBFS_ENABLE:-0}"
@@ -324,15 +353,31 @@ ensure_v2_defaults() {
   CDN_PORT="${CDN_PORT:-2053}"
   CDN_WS_PATH="${CDN_WS_PATH:-/ws-$(openssl rand -hex 6)}"
   CDN_EDGE_HOST="${CDN_EDGE_HOST:-}"
+  if [[ -z "${CDN_UUID:-}" ]]; then
+    if [[ -x "${BIN_PATH}" ]]; then
+      CDN_UUID="$("${BIN_PATH}" generate uuid 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "${UUID:-}")"
+    else
+      CDN_UUID="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "${UUID:-}")"
+    fi
+  fi
   SUB_NAME="${SUB_NAME:-}"
   TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB:-10240}"
   TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY:-1}"
   TRAFFIC_OFFSET_BYTES="${TRAFFIC_OFFSET_BYTES:-0}"
   TRAFFIC_OFFSET_CYCLE="${TRAFFIC_OFFSET_CYCLE:-}"
+  NOTIFY_ENABLE="${NOTIFY_ENABLE:-0}"
+  NOTIFY_TYPE="${NOTIFY_TYPE:-}"
+  NOTIFY_NODE_LABEL="${NOTIFY_NODE_LABEL:-${NODE_PREFIX}-$(hostname -s 2>/dev/null || echo VPS)}"
+  NOTIFY_ON_SUCCESS="${NOTIFY_ON_SUCCESS:-0}"
+  NOTIFY_TG_TOKEN="${NOTIFY_TG_TOKEN:-}"
+  NOTIFY_TG_CHAT_ID="${NOTIFY_TG_CHAT_ID:-}"
+  NOTIFY_BARK_URL="${NOTIFY_BARK_URL:-}"
+  NOTIFY_WECOM_URL="${NOTIFY_WECOM_URL:-}"
 }
 
 save_env() {
   mkdir -p "${BASE_DIR}"
+  chmod 700 "${BASE_DIR}"
   cat > "${ENV_FILE}" <<EOF
 SERVER_IP="${SERVER_IP}"
 SERVER_IPV6="${SERVER_IPV6}"
@@ -347,6 +392,7 @@ PUBLIC_KEY="${PUBLIC_KEY}"
 SHORT_ID="${SHORT_ID}"
 HY2_PORT="${HY2_PORT}"
 HY2_PASS="${HY2_PASS}"
+HY2_CC_MODE="${HY2_CC_MODE}"
 HY2_UP_MBPS="${HY2_UP_MBPS}"
 HY2_DOWN_MBPS="${HY2_DOWN_MBPS}"
 HY2_OBFS_ENABLE="${HY2_OBFS_ENABLE}"
@@ -365,6 +411,7 @@ CDN_DOMAIN="${CDN_DOMAIN}"
 CDN_PORT="${CDN_PORT}"
 CDN_WS_PATH="${CDN_WS_PATH}"
 CDN_EDGE_HOST="${CDN_EDGE_HOST}"
+CDN_UUID="${CDN_UUID}"
 SUB_NAME="${SUB_NAME}"
 TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB}"
 TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY}"
@@ -378,6 +425,14 @@ WARP_IPV6="${WARP_IPV6}"
 WARP_RESERVED="${WARP_RESERVED}"
 WARP_ENDPOINT="${WARP_ENDPOINT}"
 WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS}"
+NOTIFY_ENABLE="${NOTIFY_ENABLE}"
+NOTIFY_TYPE="${NOTIFY_TYPE}"
+NOTIFY_NODE_LABEL="${NOTIFY_NODE_LABEL}"
+NOTIFY_ON_SUCCESS="${NOTIFY_ON_SUCCESS}"
+NOTIFY_TG_TOKEN="${NOTIFY_TG_TOKEN}"
+NOTIFY_TG_CHAT_ID="${NOTIFY_TG_CHAT_ID}"
+NOTIFY_BARK_URL="${NOTIFY_BARK_URL}"
+NOTIFY_WECOM_URL="${NOTIFY_WECOM_URL}"
 EOF
   chmod 600 "${ENV_FILE}"
 }
@@ -392,12 +447,15 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, urllib.parse
+import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
 
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
 PRIVKEY = os.path.join(BASE, "privkey.pem")
 ENV_FILE = os.path.join(BASE, "env")
+_STATS_LOCK = threading.Lock()
+_STATS_CACHE = {"ts": 0.0, "mtime": 0.0, "data": None}
+_CONN_SEM = threading.BoundedSemaphore(12)
 
 def read_env_map():
     env = {}
@@ -480,7 +538,20 @@ def get_vnstat_tx_bytes(iface, start_date, next_date, reset_day):
     except Exception:
         return 0, iface
 
-def get_traffic_stats():
+def get_traffic_stats(use_cache=False):
+    now = time.monotonic()
+    try:
+        env_mtime = os.path.getmtime(ENV_FILE) if os.path.isfile(ENV_FILE) else 0.0
+    except OSError:
+        env_mtime = 0.0
+    if use_cache:
+        with _STATS_LOCK:
+            if (
+                _STATS_CACHE["data"] is not None
+                and _STATS_CACHE["mtime"] == env_mtime
+                and (now - _STATS_CACHE["ts"]) < 15.0
+            ):
+                return _STATS_CACHE["data"]
     env = read_env_map()
     try:
         limit_gb = max(1.0, float(env.get("TRAFFIC_LIMIT_GB", "10240") or "10240"))
@@ -507,7 +578,7 @@ def get_traffic_stats():
     remain_bytes = max(0, total_bytes - used_bytes)
     next_ts = int(datetime.datetime(next_date.year, next_date.month, next_date.day).timestamp())
     pct = round((used_bytes / total_bytes) * 100.0, 2) if total_bytes > 0 else 0.0
-    return {
+    result = {
         "iface": used_iface or "unknown",
         "cycle_id": cycle_id,
         "next_reset": next_date.strftime("%Y-%m-%d"),
@@ -523,6 +594,11 @@ def get_traffic_stats():
         "remain_gb": round(remain_bytes / (1024 ** 3), 2),
         "pct": pct,
     }
+    with _STATS_LOCK:
+        _STATS_CACHE["ts"] = now
+        _STATS_CACHE["mtime"] = env_mtime
+        _STATS_CACHE["data"] = result
+    return result
 
 class SubHandler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
@@ -573,7 +649,7 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         safe_ascii = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_.")) else "_" for ch in sub_name) or "VPS-Sub"
         ext = ".yaml" if is_yaml else ".txt"
         disp = f'attachment; filename="{safe_ascii}{ext}"; filename*=UTF-8\'\'{urllib.parse.quote(sub_name)}'
-        stats = get_traffic_stats()
+        stats = get_traffic_stats(use_cache=True)
         userinfo = f"upload=0; download={stats['used_bytes']}; total={stats['total_bytes']}; expire={stats['next_reset_ts']}"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -618,6 +694,10 @@ class DualStackSubServer(http.server.ThreadingHTTPServer):
         super().server_bind()
 
     def process_request_thread(self, request, client_address):
+        acquired = _CONN_SEM.acquire(blocking=False)
+        if not acquired:
+            self.shutdown_request(request)
+            return
         try:
             request.settimeout(8)
             if self.ssl_ctx is not None:
@@ -627,13 +707,21 @@ class DualStackSubServer(http.server.ThreadingHTTPServer):
             pass
         finally:
             self.shutdown_request(request)
+            _CONN_SEM.release()
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--stats":
-        print(json.dumps(get_traffic_stats(), ensure_ascii=False))
+        print(json.dumps(get_traffic_stats(use_cache=False), ensure_ascii=False))
         sys.exit(0)
-    PORT = int(sys.argv[1])
-    TOKEN = sys.argv[2]
+    env_cfg = read_env_map()
+    if len(sys.argv) >= 3:
+        PORT = int(sys.argv[1])
+        TOKEN = sys.argv[2]
+    else:
+        PORT = int(env_cfg.get("SUB_PORT", "38443") or "38443")
+        TOKEN = env_cfg.get("SUB_TOKEN", "")
+    if not TOKEN:
+        sys.exit(1)
     ctx = None
     if has_real_tls():
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -641,7 +729,7 @@ if __name__ == "__main__":
     httpd = DualStackSubServer(PORT, SubHandler, ssl_ctx=ctx)
     httpd.serve_forever()
 PYEOF
-  chmod 755 "${SUB_PY}"
+  chmod 700 "${SUB_PY}"
 }
 
 render_configs() {
@@ -660,14 +748,19 @@ render_configs() {
     sr_any_insecure_q=""
   fi
 
-  # 1. Hysteria2 可选 Salamander 混淆
+  # 1. Hysteria2 拥塞控制模式（默认 bbr 自适应，完美适配 1000M 家宽 / 校园网 / 5G 流量切换）与可选 Salamander 混淆
+  local hy2_ignore_bw="true"
+  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    hy2_ignore_bw="false"
+  fi
   local hy2_obfs_json=""
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     hy2_obfs_json="\"obfs\": { \"type\": \"salamander\", \"password\": \"${HY2_OBFS_PASS}\" },"
   fi
 
-  # 1.5 可选 Cloudflare CDN 复活甲兜底入站（VLESS + WebSocket + TLS，仅在直连受阻时应急，不影响日常直连速度）
+  # 1.5 可选 Cloudflare CDN 复活甲兜底入站（VLESS + WebSocket + TLS，独立 CDN_UUID，仅在直连受阻时应急）
   local cdn_inbound_json="" cdn_active="0" cdn_cert="${CERT_FILE}" cdn_key="${KEY_FILE}"
+  local active_cdn_uuid="${CDN_UUID:-${UUID}}"
   if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
     cdn_active="1"
     if [[ -s "${CDN_CERT_FILE}" && -s "${CDN_KEY_FILE}" ]]; then
@@ -680,7 +773,7 @@ render_configs() {
       "tag": "vless-cdn-ws",
       "listen": "::",
       "listen_port": ${CDN_PORT},
-      "users": [{ "uuid": "${UUID}" }],
+      "users": [{ "uuid": "${active_cdn_uuid}" }],
       "transport": {
         "type": "ws",
         "path": "${CDN_WS_PATH}"
@@ -770,7 +863,7 @@ print(json.dumps(merged))
       "listen": "::",
       "listen_port": ${HY2_PORT},
       "users": [{ "name": "default", "password": "${HY2_PASS}" }],
-      "ignore_client_bandwidth": false,
+      "ignore_client_bandwidth": ${hy2_ignore_bw},
       ${hy2_obfs_json}
       "masquerade": "https://${SELF_SNI}",
       "tls": {
@@ -834,7 +927,8 @@ ${warp_endpoints_json}
       { "protocol": "bittorrent", "action": "reject" },
       { "ip_is_private": true, "action": "reject" },
       ${warp_route_rule}
-      { "action": "resolve", "server": "dns-cf", "strategy": "prefer_ipv4" }
+      { "action": "resolve", "server": "dns-cf", "strategy": "prefer_ipv4" },
+      { "ip_is_private": true, "action": "reject" }
     ],
     "final": "direct"
   }
@@ -845,6 +939,7 @@ EOF
     err "sing-box 配置校验未通过，已保留原可用配置未改动"
     exit 1
   fi
+  chmod 600 "${tmp_cfg}"
   mv -f "${tmp_cfg}" "${CONFIG_FILE}"
 
   # 4. 节点命名与参数拼接
@@ -857,17 +952,23 @@ EOF
   local n_hy2_v6="${p}-Hy2-IPv6极速"
   local n_cdn="${p}-CDN-复活备用"
   local cdn_client_host="${CDN_EDGE_HOST:-${CDN_DOMAIN}}"
+  local cdn_uri_host="${cdn_client_host}"
+  if [[ "${cdn_client_host}" == *:* && "${cdn_client_host}" != \[*\] ]]; then
+    cdn_uri_host="[${cdn_client_host}]"
+  fi
 
-  local mport_q="" obfs_q=""
+  local mport_q="" obfs_q="" bw_q=""
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
     mport_q="&mport=${HY2_HOP_START}-${HY2_HOP_END}"
   fi
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     obfs_q="&obfs=salamander&obfs-password=${HY2_OBFS_PASS}"
   fi
-  local bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
+  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
+  fi
 
-  # 5. Shadowrocket 链接与 Base64 订阅（全链路开启 tfo=1 / reduce_rtt=1；绑定真证书后自动取消 insecure）
+  # 5. Shadowrocket 链接与 Base64 订阅（绑定真证书后自动取消 insecure；Hy2 默认自适应 BBR）
   cat > "${LINKS_FILE}" <<EOF
 vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
 hysteria2://${HY2_PASS}@${client_host}:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
@@ -885,12 +986,13 @@ EOF
   fi
   if [[ "${cdn_active}" == "1" ]]; then
     cat >> "${LINKS_FILE}" <<EOF
-vless://${UUID}@${cdn_client_host}:${CDN_PORT}?encryption=none&security=tls&sni=${CDN_DOMAIN}&fp=chrome&type=ws&host=${CDN_DOMAIN}&path=$(urlencode "${CDN_WS_PATH}")#$(urlencode "${n_cdn}")
+vless://${active_cdn_uuid}@${cdn_uri_host}:${CDN_PORT}?encryption=none&security=tls&sni=${CDN_DOMAIN}&fp=chrome&type=ws&host=${CDN_DOMAIN}&path=$(urlencode "${CDN_WS_PATH}")#$(urlencode "${n_cdn}")
 EOF
   fi
   base64 -w 0 "${LINKS_FILE}" > "${SUB_FILE}" 2>/dev/null || base64 "${LINKS_FILE}" | tr -d '\n' > "${SUB_FILE}"
+  chmod 600 "${LINKS_FILE}" "${SUB_FILE}"
 
-  # 6. Clash Verge Rev / Mihomo YAML
+  # 6. Clash Verge Rev / Mihomo YAML（全字段加引号防纯数字 short-id/密码类型误判，DNS 仅绑定本机 127.0.0.1）
   cat > "${CLASH_FILE}" <<EOF
 mixed-port: 7897
 allow-lan: false
@@ -903,7 +1005,7 @@ find-process-mode: strict
 
 dns:
   enable: true
-  listen: 0.0.0.0:1053
+  listen: 127.0.0.1:1053
   ipv6: true
   respect-rules: true
   cache-algorithm: arc
@@ -928,171 +1030,185 @@ dns:
   nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]
 
 proxies:
-  - name: ${n_vless}
+  - name: "${n_vless}"
     type: vless
-    server: ${client_host}
+    server: "${client_host}"
     port: ${VLESS_PORT}
-    uuid: ${UUID}
+    uuid: "${UUID}"
     network: tcp
     udp: true
     tfo: true
     tls: true
     flow: xtls-rprx-vision
-    servername: ${REALITY_SNI}
+    servername: "${REALITY_SNI}"
     reality-opts:
-      public-key: ${PUBLIC_KEY}
-      short-id: ${SHORT_ID}
+      public-key: "${PUBLIC_KEY}"
+      short-id: "${SHORT_ID}"
     client-fingerprint: chrome
 
-  - name: ${n_hy2}
+  - name: "${n_hy2}"
     type: hysteria2
-    server: ${client_host}
+    server: "${client_host}"
     port: ${HY2_PORT}
 EOF
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
-    echo "    ports: ${HY2_HOP_START}-${HY2_HOP_END}" >> "${CLASH_FILE}"
+    echo "    ports: \"${HY2_HOP_START}-${HY2_HOP_END}\"" >> "${CLASH_FILE}"
   fi
-  cat >> "${CLASH_FILE}" <<EOF
+  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    cat >> "${CLASH_FILE}" <<EOF
     up: "${HY2_UP_MBPS} Mbps"
     down: "${HY2_DOWN_MBPS} Mbps"
-    password: ${HY2_PASS}
+EOF
+  fi
+  cat >> "${CLASH_FILE}" <<EOF
+    password: "${HY2_PASS}"
 EOF
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     echo "    obfs: salamander" >> "${CLASH_FILE}"
-    echo "    obfs-password: ${HY2_OBFS_PASS}" >> "${CLASH_FILE}"
+    echo "    obfs-password: \"${HY2_OBFS_PASS}\"" >> "${CLASH_FILE}"
   fi
   cat >> "${CLASH_FILE}" <<EOF
-    sni: ${active_sni}
+    sni: "${active_sni}"
     skip-cert-verify: ${clash_skip_verify}
     alpn: [h3]
 
-  - name: ${n_tuic}
+  - name: "${n_tuic}"
     type: tuic
-    server: ${client_host}
+    server: "${client_host}"
     port: ${TUIC_PORT}
-    uuid: ${UUID}
-    password: ${TUIC_PASS}
+    uuid: "${UUID}"
+    password: "${TUIC_PASS}"
     alpn: [h3]
     reduce-rtt: true
     udp-relay-mode: native
     congestion-controller: bbr
-    sni: ${active_sni}
+    sni: "${active_sni}"
     skip-cert-verify: ${clash_skip_verify}
 
-  - name: ${n_anytls}
+  - name: "${n_anytls}"
     type: anytls
-    server: ${client_host}
+    server: "${client_host}"
     port: ${ANYTLS_PORT}
-    password: ${ANYTLS_PASS}
+    password: "${ANYTLS_PASS}"
     client-fingerprint: chrome
     udp: true
     tfo: false
     min-idle-session: 0
     idle-session-check-interval: 30
     idle-session-timeout: 30
-    sni: ${active_sni}
+    sni: "${active_sni}"
     skip-cert-verify: ${clash_skip_verify}
 EOF
 
-  local primary_names="${n_vless}, ${n_hy2}, ${n_tuic}, ${n_anytls}"
-  local media_names="${n_hy2}, ${n_tuic}"
+  local primary_names="\"${n_vless}\", \"${n_hy2}\", \"${n_tuic}\", \"${n_anytls}\""
+  local media_names="\"${n_hy2}\", \"${n_tuic}\""
   local all_names="${primary_names}"
   if [[ "${has_v6}" == "1" ]]; then
-    primary_names="${primary_names}, ${n_vless_v6}, ${n_hy2_v6}"
-    media_names="${n_hy2}, ${n_hy2_v6}, ${n_tuic}"
+    primary_names="${primary_names}, \"${n_vless_v6}\", \"${n_hy2_v6}\""
+    media_names="\"${n_hy2}\", \"${n_hy2_v6}\", \"${n_tuic}\""
     all_names="${primary_names}"
     cat >> "${CLASH_FILE}" <<EOF
 
-  - name: ${n_vless_v6}
+  - name: "${n_vless_v6}"
     type: vless
     server: "${SERVER_IPV6}"
     port: ${VLESS_PORT}
-    uuid: ${UUID}
+    uuid: "${UUID}"
     network: tcp
     udp: true
     tfo: true
     tls: true
     flow: xtls-rprx-vision
-    servername: ${REALITY_SNI}
+    servername: "${REALITY_SNI}"
     reality-opts:
-      public-key: ${PUBLIC_KEY}
-      short-id: ${SHORT_ID}
+      public-key: "${PUBLIC_KEY}"
+      short-id: "${SHORT_ID}"
     client-fingerprint: chrome
 
-  - name: ${n_hy2_v6}
+  - name: "${n_hy2_v6}"
     type: hysteria2
     server: "${SERVER_IPV6}"
     port: ${HY2_PORT}
 EOF
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
-      echo "    ports: ${HY2_HOP_START}-${HY2_HOP_END}" >> "${CLASH_FILE}"
+      echo "    ports: \"${HY2_HOP_START}-${HY2_HOP_END}\"" >> "${CLASH_FILE}"
     fi
-    cat >> "${CLASH_FILE}" <<EOF
+    if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+      cat >> "${CLASH_FILE}" <<EOF
     up: "${HY2_UP_MBPS} Mbps"
     down: "${HY2_DOWN_MBPS} Mbps"
-    password: ${HY2_PASS}
+EOF
+    fi
+    cat >> "${CLASH_FILE}" <<EOF
+    password: "${HY2_PASS}"
 EOF
     if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
       echo "    obfs: salamander" >> "${CLASH_FILE}"
-      echo "    obfs-password: ${HY2_OBFS_PASS}" >> "${CLASH_FILE}"
+      echo "    obfs-password: \"${HY2_OBFS_PASS}\"" >> "${CLASH_FILE}"
     fi
     cat >> "${CLASH_FILE}" <<EOF
-    sni: ${active_sni}
+    sni: "${active_sni}"
     skip-cert-verify: ${clash_skip_verify}
     alpn: [h3]
 EOF
   fi
 
   if [[ "${cdn_active}" == "1" ]]; then
-    all_names="${all_names}, ${n_cdn}"
+    all_names="${all_names}, \"${n_cdn}\""
     cat >> "${CLASH_FILE}" <<EOF
 
-  - name: ${n_cdn}
+  - name: "${n_cdn}"
     type: vless
-    server: ${cdn_client_host}
+    server: "${cdn_client_host}"
     port: ${CDN_PORT}
-    uuid: ${UUID}
+    uuid: "${active_cdn_uuid}"
     network: ws
     udp: false
     tls: true
-    servername: ${CDN_DOMAIN}
+    servername: "${CDN_DOMAIN}"
     skip-cert-verify: false
     client-fingerprint: chrome
     ws-opts:
-      path: ${CDN_WS_PATH}
+      path: "${CDN_WS_PATH}"
       headers:
-        Host: ${CDN_DOMAIN}
+        Host: "${CDN_DOMAIN}"
 EOF
   fi
 
   cat >> "${CLASH_FILE}" <<EOF
 
 proxy-groups:
-  - name: 🚀 节点选择
+  - name: "🚀 节点选择"
     type: select
-    proxies: [⚡ 自动测速, 🛡️ 稳定防跳IP, ${all_names}, DIRECT]
-  - name: 🤖 AI 专用
+    proxies: ["⚡ 自动测速", "🛡️ 稳定防跳IP", ${all_names}, "DIRECT"]
+  - name: "🤖 AI 专用"
     type: select
-    proxies: [🛡️ 稳定防跳IP, ⚡ 自动测速, ${all_names}]
-  - name: 📺 影音流媒体
+    proxies: ["🛡️ 稳定防跳IP", "⚡ 自动测速", ${all_names}]
+  - name: "📺 影音流媒体"
     type: select
-    proxies: [🎬 极速流媒体, 🚀 节点选择, ⚡ 自动测速, ${media_names}, ${n_vless}]
-  - name: 🛡️ 稳定防跳IP
+    proxies: ["📺 影音自动", "🎬 极速流媒体", "🚀 节点选择", "⚡ 自动测速", ${media_names}, "${n_vless}"]
+  - name: "📺 影音自动"
     type: fallback
-    url: http://www.gstatic.com/generate_204
+    url: "https://www.gstatic.com/generate_204"
+    interval: 120
+    lazy: false
+    proxies: ["🎬 极速流媒体", "⚡ 自动测速"]
+  - name: "🛡️ 稳定防跳IP"
+    type: fallback
+    url: "https://www.gstatic.com/generate_204"
     interval: 120
     lazy: false
     proxies: [${all_names}]
-  - name: 🎬 极速流媒体
+  - name: "🎬 极速流媒体"
     type: url-test
-    url: http://www.gstatic.com/generate_204
+    url: "https://www.gstatic.com/generate_204"
     interval: 120
     tolerance: 40
     lazy: false
     proxies: [${media_names}]
-  - name: ⚡ 自动测速
+  - name: "⚡ 自动测速"
     type: url-test
-    url: http://www.gstatic.com/generate_204
+    url: "https://www.gstatic.com/generate_204"
     interval: 120
     tolerance: 30
     lazy: false
@@ -1104,6 +1220,7 @@ rules:
   - GEOIP,CN,DIRECT,no-resolve
   - MATCH,🚀 节点选择
 EOF
+  chmod 600 "${CLASH_FILE}"
 }
 
 reload_sing_box() {
@@ -1131,6 +1248,11 @@ cleanup_legacy_cli() {
 setup_systemd() {
   local soft_mode="${1:-}"
   write_sub_server
+  # 若用户此前在菜单 4->2 手动关闭并禁用了订阅服务，则升级/重载时尊重该开关，不擅自重启
+  local sub_was_disabled="0"
+  if [[ -f "${SUB_SERVICE_PATH}" ]] && ! systemctl is-enabled --quiet "${SUB_SERVICE_NAME}" 2>/dev/null && ! systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
+    sub_was_disabled="1"
+  fi
   local new_svc new_sub_svc need_restart=0
   new_svc="[Unit]
 Description=VPS sing-box Service
@@ -1158,9 +1280,20 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 ${SUB_PY} ${SUB_PORT} ${SUB_TOKEN}
+ExecStart=/usr/bin/python3 ${SUB_PY}
 Restart=on-failure
 RestartSec=3s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadOnlyPaths=${BASE_DIR}
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryMax=128M
+TasksMax=32
 
 [Install]
 WantedBy=multi-user.target"
@@ -1175,18 +1308,33 @@ WantedBy=multi-user.target"
   fi
 
   systemctl daemon-reload
-  systemctl enable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" >/dev/null 2>&1
+  systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1
+  if [[ "${sub_was_disabled}" == "0" ]]; then
+    systemctl enable "${SUB_SERVICE_NAME}" >/dev/null 2>&1
+  fi
+
   if [[ "${soft_mode}" == "--no-reload" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-    systemctl restart "${SUB_SERVICE_NAME}"
+    if [[ "${sub_was_disabled}" == "0" ]]; then
+      systemctl restart "${SUB_SERVICE_NAME}"
+    fi
   elif [[ "${soft_mode}" == "--soft" && "${need_restart}" == "0" ]] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
     reload_sing_box
-    systemctl restart "${SUB_SERVICE_NAME}"
+    if [[ "${sub_was_disabled}" == "0" ]]; then
+      systemctl restart "${SUB_SERVICE_NAME}"
+    fi
   else
-    systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}"
+    systemctl restart "${SERVICE_NAME}"
+    if [[ "${sub_was_disabled}" == "0" ]]; then
+      systemctl restart "${SUB_SERVICE_NAME}"
+    fi
   fi
   sleep 1
   systemctl is-active --quiet "${SERVICE_NAME}" || { err "sing-box 启动失败，请运行 journalctl -u ${SERVICE_NAME} -n 20"; exit 1; }
-  systemctl is-active --quiet "${SUB_SERVICE_NAME}" || warn "订阅服务未启动，请检查 journalctl -u ${SUB_SERVICE_NAME} -n 10"
+  if [[ "${sub_was_disabled}" == "0" ]]; then
+    systemctl is-active --quiet "${SUB_SERVICE_NAME}" || warn "订阅服务未启动，请检查 journalctl -u ${SUB_SERVICE_NAME} -n 10"
+  else
+    info "检测到订阅服务此前已手动关闭，本次更新保持关闭状态（如需开启请进菜单 4 -> 1）"
+  fi
 }
 
 show_nodes() {
@@ -1221,7 +1369,11 @@ show_nodes() {
     echo -e "IPv6 晚高峰通道 : 未启用"
   fi
   echo -e "1) ${NODE_PREFIX}-Reality-日常稳定 : TCP ${GREEN}${VLESS_PORT}${NC} (SNI: ${REALITY_SNI})"
-  echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
+  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
+  else
+    echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | 拥塞:${GREEN}自适应 BBR${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
+  fi
   echo -e "3) ${NODE_PREFIX}-TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
   echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${active_sni})"
   if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
@@ -1279,6 +1431,16 @@ do_check() {
     echo "  IPv4 地址: ${ip4} ($(echo "${ipinfo}" | jq -r '[.country, .city, .org] | join(" / ")' 2>/dev/null || echo unknown))"
   else
     echo "  IPv4 地址: ${ip4:-无}"
+  fi
+  if [[ -f "${ENV_FILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${ENV_FILE}"
+    if [[ -n "${ip4}" && -n "${SERVER_IP:-}" && "${ip4}" != "${SERVER_IP}" ]]; then
+      echo -e "  ${RED}[警告] 检测到本机公网 IPv4 已从 ${SERVER_IP} 变更为 ${ip4}！请执行 sb --upgrade 或菜单 8 自动同步节点地址！${NC}"
+    fi
+    if [[ -n "${ip6}" && -n "${SERVER_IPV6:-}" && "${ip6}" != "${SERVER_IPV6}" ]]; then
+      echo -e "  ${YELLOW}[提示] 检测到本机公网 IPv6 已从 ${SERVER_IPV6} 变更为 ${ip6}，建议执行菜单 8 同步。${NC}"
+    fi
   fi
   echo "  IPv6 地址: ${ip6:-无 (仅 IPv4)}"
 
@@ -1356,11 +1518,11 @@ do_check() {
   if [[ -n "${ip6}" ]]; then
     echo -e "  • ${GREEN}本机支持公网 IPv6，晚高峰建议优先测试「IPv6晚高峰 / Hy2-IPv6极速」节点。${NC}"
   fi
-  echo -e "  • 若晚高峰丢包高，主力用 Hy2 (Brutal)；若 UDP 被限速，进菜单 5 开启 Salamander 混淆或切 Reality/AnyTLS。"
+  echo -e "  • 若校园网/运营商屏蔽 UDP，客户端影音组会自动回退到 TCP (Reality)；如仍受限可进菜单 5 开启 Hy2 Salamander 混淆。"
 }
 
 do_self_update() {
-  local latest_sha fetch_url
+  local latest_sha fetch_url tmp_script
   latest_sha="$(curl -fsSL --max-time 8 "https://github.com/${REPO_SLUG}/commits/main.atom" 2>/dev/null \
     | grep -oE 'Commit/[0-9a-f]{40}' | head -n 1 | cut -d'/' -f2 || true)"
   if [[ -n "${latest_sha}" ]]; then
@@ -1370,21 +1532,31 @@ do_self_update() {
     fetch_url="${REPO_RAW_URL}"
     info "正在从 GitHub 拉取最新版 sb 管理脚本 (${fetch_url})..."
   fi
-  local tmp_script
   tmp_script="$(mktemp)"
-  trap 'rm -rf "${tmp_script}"' RETURN
-  curl -fsSL --max-time 15 "${fetch_url}" -o "${tmp_script}"
+  if ! curl -fsSL --max-time 15 "${fetch_url}" -o "${tmp_script}"; then
+    rm -f "${tmp_script}"
+    err "拉取新脚本失败，请检查 VPS 网络"
+    return 1
+  fi
   if ! bash -n "${tmp_script}"; then
+    rm -f "${tmp_script}"
     err "下载的新脚本语法校验未通过，已中止更新"
     return 1
   fi
   install -m 755 "${tmp_script}" "${CLI_PATH}"
+  rm -f "${tmp_script}"
   cleanup_legacy_cli
   info "脚本已更新完毕，正在执行无损同步..."
   exec "${CLI_PATH}" --upgrade
 }
 
 do_install() {
+  if [[ -f "${ENV_FILE}" ]]; then
+    warn "检测到本机已有部署（${ENV_FILE}），重新安装将生成全新端口、密钥与订阅链接（旧设备需重新导入）！"
+    local confirm_reinstall
+    read -e -r -p "确认清空并全新重装？（若只想保留原配置升级请选 N 并使用菜单 8）[y/N]: " confirm_reinstall
+    [[ "${confirm_reinstall,,}" == "y" ]] || { info "已取消重装，原配置未改动"; return 0; }
+  fi
   install_deps
   install_sing_box
 
@@ -1414,6 +1586,7 @@ do_install() {
   TRAFFIC_RESET_DAY="1"
   TRAFFIC_OFFSET_BYTES="0"
   TRAFFIC_OFFSET_CYCLE=""
+  HY2_CC_MODE="bbr"
   HY2_UP_MBPS="50"
   HY2_DOWN_MBPS="200"
   HY2_OBFS_ENABLE="0"
@@ -1427,12 +1600,21 @@ do_install() {
   WARP_RESERVED="[0, 0, 0]"
   WARP_ENDPOINT="162.159.192.1"
   WARP_EXTRA_DOMAINS=""
+  NOTIFY_ENABLE="0"
+  NOTIFY_TYPE=""
+  NOTIFY_NODE_LABEL="${NODE_PREFIX}-$(hostname -s 2>/dev/null || echo VPS)"
+  NOTIFY_ON_SUCCESS="0"
+  NOTIFY_TG_TOKEN=""
+  NOTIFY_TG_CHAT_ID=""
+  NOTIFY_BARK_URL=""
+  NOTIFY_WECOM_URL=""
 
   tune_bbr
   tune_journald
   ensure_vnstat
 
   UUID="$("${BIN_PATH}" generate uuid)"
+  CDN_UUID="$("${BIN_PATH}" generate uuid)"
   local kp
   kp="$("${BIN_PATH}" generate reality-keypair)"
   PRIVATE_KEY="$(echo "${kp}" | awk '/PrivateKey:/ {print $2}')"
@@ -1443,6 +1625,7 @@ do_install() {
   ANYTLS_PASS="$(openssl rand -hex 16)"
 
   mkdir -p "${BASE_DIR}"
+  chmod 700 "${BASE_DIR}"
   openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "${KEY_FILE}" -out "${CERT_FILE}" -days 3650 -subj "/CN=${SELF_SNI}" >/dev/null 2>&1
   chmod 600 "${KEY_FILE}"
@@ -1451,8 +1634,8 @@ do_install() {
   render_configs
   apply_hop
   open_firewall
-  setup_systemd
   cleanup_legacy_cli
+  setup_systemd
 
   info "${SCRIPT_VERSION} 全自动部署完成！以后随时输入 ${GREEN}sb${NC} 打开管理面板。"
   show_nodes
@@ -1467,23 +1650,36 @@ do_upgrade() {
   tune_bbr
   tune_journald
   ensure_vnstat
-  if [[ -z "${SERVER_IPV6}" ]]; then
-    SERVER_IPV6="$(detect_ipv6)"
+
+  # 自动检测公网 IPv4 / IPv6 变化并同步
+  local cur_v4 cur_v6
+  cur_v4="$(detect_ipv4)"
+  if [[ -n "${cur_v4}" && "${cur_v4}" != "${SERVER_IP}" ]]; then
+    warn "检测到公网 IPv4 已变更 (${SERVER_IP} -> ${cur_v4})，已自动更新节点地址！（如已绑定域名请同步修改 Cloudflare DNS A 记录）"
+    SERVER_IP="${cur_v4}"
   fi
+  cur_v6="$(detect_ipv6)"
+  if [[ -n "${cur_v6}" && "${cur_v6}" != "${SERVER_IPV6}" ]]; then
+    info "检测到公网 IPv6 更新 (${SERVER_IPV6:-无} -> ${cur_v6})，已自动同步"
+    SERVER_IPV6="${cur_v6}"
+  fi
+
   local old_cfg_hash="" new_cfg_hash=""
   [[ -f "${CONFIG_FILE}" ]] && old_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
   save_env
   render_configs
   apply_hop
   open_firewall
+  cleanup_legacy_cli
   [[ -f "${CONFIG_FILE}" ]] && new_cfg_hash="$(sha256sum "${CONFIG_FILE}" | awk '{print $1}')"
   if [[ "${old_cfg_hash}" == "${new_cfg_hash}" ]]; then
     setup_systemd --no-reload
   else
     setup_systemd --soft
   fi
-  cleanup_legacy_cli
-  info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
+  local hy2_desc="自适应 BBR"
+  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_desc="Brutal ${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M"
+  info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2(${hy2_desc}) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
   info "快捷管理命令已统一为 ${GREEN}sb${NC}，请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
   show_nodes
 }
@@ -1526,7 +1722,7 @@ do_warp_manage() {
       info "WARP 原生解锁已热重载开启（IPv6: ${WARP_IPV6}, Reserved: ${WARP_RESERVED}）"
       ;;
     2)
-      read -e -r -p "WARP PrivateKey: " WARP_PRIV_KEY
+      read -r -s -p "WARP PrivateKey (输入不回显): " WARP_PRIV_KEY; echo ""
       read -e -r -p "WARP 内网 IPv6 (如 2606:4700:...): " WARP_IPV6
       read -e -r -p "WARP Reserved 数组 (如 [12, 34, 56]) [[0, 0, 0]]: " v && WARP_RESERVED="${v:-[0, 0, 0]}"
       read -e -r -p "WARP Endpoint IP [${WARP_ENDPOINT}]: " v && WARP_ENDPOINT="${v:-${WARP_ENDPOINT}}"
@@ -1564,7 +1760,15 @@ do_sub_manage() {
   case "${sc}" in
     1) systemctl enable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已开启" ;;
     2) systemctl disable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已关闭（不影响节点正常使用）" ;;
-    3) SUB_TOKEN="$(openssl rand -hex 16)"; save_env; setup_systemd; info "订阅链接已重置"; show_nodes ;;
+    3)
+      SUB_TOKEN="$(openssl rand -hex 16)"
+      save_env
+      if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
+        systemctl restart "${SUB_SERVICE_NAME}"
+      fi
+      info "订阅链接 Token 已重置（旧订阅链接立刻失效；注意：已导入客户端的旧节点密码仍可用，如需一并作废请在菜单 1 重置）"
+      show_nodes
+      ;;
     4)
       local new_sub_name
       read -e -r -p "请输入订阅名称（留空恢复默认 ${NODE_PREFIX}-VPS）[${SUB_NAME:-${NODE_PREFIX}-VPS}]: " new_sub_name
@@ -1622,22 +1826,16 @@ do_auto_tune() {
   fi
   info "[3/5] 回程平均延迟: $( (( avg_rtt > 0 )) && echo "${avg_rtt}ms" || echo "受限/按地区判定" ) -> 自动选定 BDP: ${GREEN}${BDP_PROFILE}${NC} (${bdp_desc})"
 
-  # 3. 自动实测国际出口单线程带宽，智能设定 Hy2 Brutal 上下行最佳档位
+  # 3. 实测国际出口单线程带宽仅作参考，Hy2 默认保持自适应 BBR（完美适配家宽 / 校园网 / 5G 切换不丢包）
   local dl_bps dl_mbps_int
   dl_bps="$(curl -4 -s -o /dev/null -w '%{speed_download}' --max-time 8 'https://speed.cloudflare.com/__down?bytes=20000000' 2>/dev/null || echo 0)"
   dl_mbps_int="$(python3 -c "print(int(float('${dl_bps:-0}')*8/1000000))" 2>/dev/null || echo 0)"
-  if (( dl_mbps_int >= 500 )); then
-    HY2_DOWN_MBPS="300"; HY2_UP_MBPS="80"
-  elif (( dl_mbps_int >= 200 )); then
-    HY2_DOWN_MBPS="200"; HY2_UP_MBPS="60"
-  elif (( dl_mbps_int >= 80 )); then
-    HY2_DOWN_MBPS="120"; HY2_UP_MBPS="40"
-  elif (( dl_mbps_int > 0 )); then
-    HY2_DOWN_MBPS="80"; HY2_UP_MBPS="30"
+  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    info "[4/5] 实测国际出口速率: ${GREEN}${dl_mbps_int} Mbps${NC} | 保持您手动设定的 Hy2 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M)"
   else
-    HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-200}"; HY2_UP_MBPS="${HY2_UP_MBPS:-50}"
+    HY2_CC_MODE="bbr"
+    info "[4/5] 实测国际出口速率: ${GREEN}${dl_mbps_int} Mbps${NC} -> Hy2 保持${GREEN}自适应 BBR${NC}（跨家宽/校园网/5G 自动调速不丢包）"
   fi
-  info "[4/5] 实测国际出口速率: ${GREEN}${dl_mbps_int} Mbps${NC} -> 自动设定 Hy2 Brutal: ${GREEN}上行 ${HY2_UP_MBPS}M / 下行 ${HY2_DOWN_MBPS}M${NC}"
 
   # 4. 自动验证双栈公网 IPv6 实际连通性 + 保障端口跳跃常开
   v6_now="$(detect_ipv6)"
@@ -1690,7 +1888,9 @@ do_auto_tune() {
   echo -e "  地区前缀      : ${GREEN}${NODE_PREFIX}${NC} | Reality SNI: ${GREEN}${REALITY_SNI}${NC}"
   echo -e "  内核 BDP 调优 : ${GREEN}BBR + fq + TFO + ${bdp_desc}${NC} | 日志封顶: ${GREEN}100MB${NC}"
   echo -e "  隐私与防封    : ${GREEN}DoH 加密解析 (1.1.1.1) + 自动拦截 BT/P2P 与内网回流 + AnyTLS 填充抗特征${NC}"
-  echo -e "  Hy2 Brutal    : ${GREEN}上行 ${HY2_UP_MBPS} Mbps / 下行 ${HY2_DOWN_MBPS} Mbps${NC} | 端口跳跃: ${GREEN}已开启 (${HY2_HOP_START}-${HY2_HOP_END})${NC}"
+  local hy2_summary="自适应 BBR (多网络自动伸缩)"
+  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_summary="Brutal 上行 ${HY2_UP_MBPS} Mbps / 下行 ${HY2_DOWN_MBPS} Mbps"
+  echo -e "  Hy2 拥塞控制  : ${GREEN}${hy2_summary}${NC} | 端口跳跃: ${GREEN}已开启 (${HY2_HOP_START}-${HY2_HOP_END})${NC}"
   echo -e "  双栈 IPv6     : $( [[ "${IPV6_NODES_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启 (${SERVER_IPV6})${NC}" || echo -e "${YELLOW}无公网 IPv6，已自动关闭${NC}" )"
   if [[ "${code_oai}" != "200" && "${code_oai}" != "301" && "${code_oai}" != "302" && "${code_oai}" != "307" ]] || [[ "${code_gem}" != "200" && "${code_gem}" != "301" && "${code_gem}" != "302" ]]; then
     echo -e "  AI 解锁建议   : ${YELLOW}检测到原生访问 AI 受限 (GPT:${code_oai} / Gemini:${code_gem})，建议主菜单按 6 开启原生 WARP 解锁${NC}"
@@ -1703,13 +1903,18 @@ do_auto_tune() {
 do_modify_manual() {
   load_env || return 1
   echo ""
-  echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
-  local old_vless="${VLESS_PORT}" old_sni="${REALITY_SNI}" old_hy2="${HY2_PORT}" old_obfs="${HY2_OBFS_ENABLE}" old_tuic="${TUIC_PORT}" old_any="${ANYTLS_PORT}"
+  echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(模式=${HY2_CC_MODE}, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
+  local old_vless="${VLESS_PORT}" old_sni="${REALITY_SNI}" old_hy2="${HY2_PORT}" old_hy2_cc="${HY2_CC_MODE}" old_obfs="${HY2_OBFS_ENABLE}" old_tuic="${TUIC_PORT}" old_any="${ANYTLS_PORT}"
   read -e -r -p "节点地区前缀 (如 SG / US) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
   read -e -r -p "BDP 缓冲调优档位 (asia=16M / us=32M高延迟美机) [${BDP_PROFILE}]: " v && BDP_PROFILE="${v:-${BDP_PROFILE}}"
   read -e -r -p "启用 IPv6 晚高峰专属节点 (1开/0关) [${IPV6_NODES_ENABLE}]: " v && IPV6_NODES_ENABLE="${v:-${IPV6_NODES_ENABLE}}"
-  read -e -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
-  read -e -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
+  read -e -r -p "Hy2 拥塞模式 (bbr=自适应推荐 / brutal=固定上下行) [${HY2_CC_MODE}]: " v && HY2_CC_MODE="${v:-${HY2_CC_MODE}}"
+  if [[ "${HY2_CC_MODE}" == "brutal" ]]; then
+    read -e -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
+    read -e -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
+  else
+    HY2_CC_MODE="bbr"
+  fi
   read -e -r -p "Hy2 Salamander 混淆 (1开/0关，运营商严控UDP时开) [${HY2_OBFS_ENABLE}]: " v && HY2_OBFS_ENABLE="${v:-${HY2_OBFS_ENABLE}}"
   read -e -r -p "Hy2 端口跳跃 (1开/0关) [${HY2_HOP_ENABLE}]: " v && HY2_HOP_ENABLE="${v:-${HY2_HOP_ENABLE}}"
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
@@ -1722,8 +1927,7 @@ do_modify_manual() {
   read -e -r -p "TUIC UDP 端口 [${TUIC_PORT}]: " v && TUIC_PORT="${v:-${TUIC_PORT}}"
   read -e -r -p "AnyTLS TCP 端口 [${ANYTLS_PORT}]: " v && ANYTLS_PORT="${v:-${ANYTLS_PORT}}"
   save_env; tune_bbr; render_configs; apply_hop; open_firewall
-  # 仅修改客户端带宽/地区/端口跳跃时不重启内核（零断流）；修改端口/SNI/混淆时使用 SIGHUP 热重载
-  if [[ "${old_vless}" != "${VLESS_PORT}" || "${old_sni}" != "${REALITY_SNI}" || "${old_hy2}" != "${HY2_PORT}" || "${old_obfs}" != "${HY2_OBFS_ENABLE}" || "${old_tuic}" != "${TUIC_PORT}" || "${old_any}" != "${ANYTLS_PORT}" ]]; then
+  if [[ "${old_vless}" != "${VLESS_PORT}" || "${old_sni}" != "${REALITY_SNI}" || "${old_hy2}" != "${HY2_PORT}" || "${old_hy2_cc}" != "${HY2_CC_MODE}" || "${old_obfs}" != "${HY2_OBFS_ENABLE}" || "${old_tuic}" != "${TUIC_PORT}" || "${old_any}" != "${ANYTLS_PORT}" ]]; then
     reload_sing_box
     info "内核已平滑热重载！"
   else
@@ -1736,7 +1940,9 @@ do_modify() {
   load_env || return 1
   echo ""
   echo -e "${CYAN}--- 性能与参数调优 ---${NC}"
-  echo -e "当前: 地区=${GREEN}${NODE_PREFIX}${NC} | BDP=${GREEN}${BDP_PROFILE}${NC} | Hy2 Brutal=${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M${NC} | 跳跃=${HY2_HOP_ENABLE} | 混淆=${HY2_OBFS_ENABLE} | IPv6=${IPV6_NODES_ENABLE}"
+  local hy2_cur="自适应 BBR"
+  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_cur="Brutal ${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M"
+  echo -e "当前: 地区=${GREEN}${NODE_PREFIX}${NC} | BDP=${GREEN}${BDP_PROFILE}${NC} | Hy2=${GREEN}${hy2_cur}${NC} | 跳跃=${HY2_HOP_ENABLE} | 混淆=${HY2_OBFS_ENABLE} | IPv6=${IPV6_NODES_ENABLE}"
   echo "1. 一键智能全自动调优（推荐，直接回车自动按本机硬件/延迟/带宽调至最佳）"
   echo "2. 手动高级微调（仅需单独修改端口 / SNI / Salamander 混淆时使用）"
   echo "0. 返回"
@@ -1794,9 +2000,22 @@ UEOF
     systemctl enable --now fail2ban >/dev/null 2>&1 || true
   fi
 
-  # 3. 安全状态巡检报告
-  local f2b_st="未运行" pwd_auth="默认/可能开启" sub_st="已关闭(最安全)"
-  systemctl is-active --quiet fail2ban 2>/dev/null && f2b_st="运行中 (保护端口 ${ssh_port}，5次输错封禁1小时)"
+  # 3. 安全状态巡检报告（真实检查服务与规则生效状态）
+  local f2b_st="未运行" upg_st="未启用/非APT系统" pwd_auth="默认/可能开启" sub_st="已关闭(最安全)"
+  if systemctl is-active --quiet fail2ban 2>/dev/null; then
+    if command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client status sshd >/dev/null 2>&1; then
+      f2b_st="运行中 (sshd 监控生效，端口 ${ssh_port}，5次输错封禁1小时)"
+    else
+      f2b_st="服务运行中，但 sshd 规则未激活（请检查 journalctl -u fail2ban）"
+    fi
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    if systemctl is-enabled --quiet apt-daily-upgrade.timer 2>/dev/null || systemctl is-active --quiet unattended-upgrades 2>/dev/null; then
+      upg_st="已启用（apt-daily-upgrade 生效，仅打安全补丁、绝不换内核）"
+    else
+      upg_st="未生效（请检查 unattended-upgrades 状态）"
+    fi
+  fi
   if sshd -T 2>/dev/null | grep -qi "^passwordauthentication no"; then
     pwd_auth="已关闭（仅密钥登录，极安全）"
   fi
@@ -1805,11 +2024,283 @@ UEOF
   echo ""
   echo -e "${GREEN}=================== 安全加固与状态巡检完成 ===================${NC}"
   echo -e "  Fail2ban 防爆破 : ${GREEN}${f2b_st}${NC}"
-  echo -e "  安全补丁自动更  : ${GREEN}已启用（仅打安全补丁，绝不更换系统内核）${NC}"
+  echo -e "  安全补丁自动更  : ${GREEN}${upg_st}${NC}"
   echo -e "  系统日志上限    : ${GREEN}100MB / 14 天自动滚动清理${NC}"
   echo -e "  SSH 密码登录    : ${YELLOW}${pwd_auth}${NC} (当前端口: ${ssh_port})"
-  echo -e "  防 BT / 内网拦截: ${GREEN}已在 sing-box 内核层开启（防甲骨文 DMCA 封号）${NC}"
+  echo -e "  防 BT / 内网拦截: ${GREEN}已在 sing-box 内核层开启（含解析前后双层私网拦截）${NC}"
   echo -e "  聚合订阅暴露面  : ${CYAN}${sub_st}${NC}"
+}
+
+send_notify() {
+  local title="$1" body="$2"
+  [[ "${NOTIFY_ENABLE:-0}" == "1" ]] || return 1
+  local label="${NOTIFY_NODE_LABEL:-${NODE_PREFIX:-VPS}-$(hostname -s 2>/dev/null || echo host)}"
+  local full_title="[${label}] ${title}"
+  local full_text="${full_title}
+机器标识: ${label}
+公网 IP : ${SERVER_IP:-unknown}
+${body}"
+  case "${NOTIFY_TYPE:-}" in
+    telegram)
+      [[ -n "${NOTIFY_TG_TOKEN:-}" && -n "${NOTIFY_TG_CHAT_ID:-}" ]] || return 1
+      python3 - "${NOTIFY_TG_TOKEN}" "${NOTIFY_TG_CHAT_ID}" "${full_text}" <<'PYN'
+import json, sys, urllib.request
+token, chat_id, text = sys.argv[1], sys.argv[2], sys.argv[3]
+url = f"https://api.telegram.org/bot{token}/sendMessage"
+payload = json.dumps({"chat_id": chat_id, "text": text, "disable_web_page_preview": True}).encode("utf-8")
+req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=15) as resp:
+    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    if not data.get("ok"):
+        sys.exit(1)
+PYN
+      ;;
+    bark)
+      [[ -n "${NOTIFY_BARK_URL:-}" ]] || return 1
+      python3 - "${NOTIFY_BARK_URL}" "${full_title}" "机器标识: ${label} | IP: ${SERVER_IP:-unknown}
+${body}" <<'PYN'
+import json, sys, urllib.request
+url, title, body = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+payload = json.dumps({"title": title, "body": body, "group": "VPS-Proxy"}).encode("utf-8")
+req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json; charset=utf-8"})
+with urllib.request.urlopen(req, timeout=15) as resp:
+    if resp.status >= 400:
+        sys.exit(1)
+PYN
+      ;;
+    wecom)
+      [[ -n "${NOTIFY_WECOM_URL:-}" ]] || return 1
+      python3 - "${NOTIFY_WECOM_URL}" "${full_text}" <<'PYN'
+import json, sys, urllib.request
+url, text = sys.argv[1], sys.argv[2]
+payload = json.dumps({"msgtype": "text", "text": {"content": text}}).encode("utf-8")
+req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json; charset=utf-8"})
+with urllib.request.urlopen(req, timeout=15) as resp:
+    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    if data.get("errcode", 0) != 0:
+        sys.exit(1)
+PYN
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+ensure_cert_watchdog_cron() {
+  if ! command -v crontab >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get install -y cron >/dev/null 2>&1 || true
+    systemctl enable --now cron >/dev/null 2>&1 || true
+  fi
+  command -v crontab >/dev/null 2>&1 || return 0
+  local cur_cron
+  cur_cron="$(crontab -l 2>/dev/null | grep -v 'sb --cert-watchdog' || true)"
+  {
+    [[ -n "${cur_cron}" ]] && printf '%s\n' "${cur_cron}"
+    echo "17 4 * * * ${CLI_PATH} --cert-watchdog >/dev/null 2>&1"
+  } | crontab -
+}
+
+remove_cert_watchdog_cron() {
+  command -v crontab >/dev/null 2>&1 || return 0
+  local cur_cron
+  cur_cron="$(crontab -l 2>/dev/null | grep -v 'sb --cert-watchdog' || true)"
+  if [[ -n "${cur_cron}" ]]; then
+    printf '%s\n' "${cur_cron}" | crontab -
+  else
+    crontab -r 2>/dev/null || true
+  fi
+}
+
+do_cert_watchdog() {
+  load_env 2>/dev/null || return 0
+  [[ "${NOTIFY_ENABLE:-0}" == "1" ]] || return 0
+  local acme_bin="/root/.acme.sh/acme.sh"
+  local state_json="{}"
+  [[ -f "${CERT_STATE_FILE}" ]] && state_json="$(cat "${CERT_STATE_FILE}" 2>/dev/null || echo '{}')"
+  local now_ts
+  now_ts="$(date +%s)"
+
+  local targets=()
+  [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" ]] && targets+=("main|${TLS_DOMAIN}|${TLS_CERT_FILE}")
+  [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" && -s "${CDN_CERT_FILE}" ]] && targets+=("cdn|${CDN_DOMAIN}|${CDN_CERT_FILE}")
+  (( ${#targets[@]} > 0 )) || return 0
+
+  local item tag dom cfile end_str end_ts days_left serial prev_serial last_alert alert_gap
+  for item in "${targets[@]}"; do
+    tag="${item%%|*}"
+    local rest="${item#*|}"
+    dom="${rest%%|*}"
+    cfile="${rest##*|}"
+
+    end_str="$(openssl x509 -enddate -noout -in "${cfile}" 2>/dev/null | cut -d'=' -f2 || true)"
+    serial="$(openssl x509 -serial -noout -in "${cfile}" 2>/dev/null | cut -d'=' -f2 || true)"
+    [[ -n "${end_str}" ]] || continue
+    end_ts="$(date -d "${end_str}" +%s 2>/dev/null || echo 0)"
+    days_left=$(( (end_ts - now_ts) / 86400 ))
+
+    # 若剩余 <= 25 天（正常第 60 天就会自动续签），说明自动续签异常：先主动尝试抢救一次 acme.sh --cron
+    if (( days_left <= 25 )) && [[ -x "${acme_bin}" ]]; then
+      "${acme_bin}" --cron --home /root/.acme.sh >/dev/null 2>&1 || true
+      end_str="$(openssl x509 -enddate -noout -in "${cfile}" 2>/dev/null | cut -d'=' -f2 || true)"
+      serial="$(openssl x509 -serial -noout -in "${cfile}" 2>/dev/null | cut -d'=' -f2 || true)"
+      end_ts="$(date -d "${end_str}" +%s 2>/dev/null || echo 0)"
+      days_left=$(( (end_ts - now_ts) / 86400 ))
+    fi
+
+    prev_serial="$(echo "${state_json}" | jq -r --arg k "${tag}_serial" '.[$k] // ""' 2>/dev/null || true)"
+    last_alert="$(echo "${state_json}" | jq -r --arg k "${tag}_last_alert" '.[$k] // 0' 2>/dev/null || echo 0)"
+
+    if (( days_left <= 25 )); then
+      alert_gap=259200
+      (( days_left <= 7 )) && alert_gap=82800
+      if (( now_ts - last_alert >= alert_gap )); then
+        if send_notify "🚨 证书自动续签失败告警" "域名: ${dom}
+剩余有效期: ${days_left} 天 (到期: ${end_str})
+已尝试自动抢救续签但仍未成功，请尽快登录该 VPS 执行 sb -> 11 检查 Cloudflare Token 或 DNS 解析！"; then
+          state_json="$(echo "${state_json}" | jq --arg k "${tag}_last_alert" --argjson v "${now_ts}" '.[$k]=$v' 2>/dev/null || echo "${state_json}")"
+        fi
+      fi
+    else
+      if [[ -n "${prev_serial}" && -n "${serial}" && "${prev_serial}" != "${serial}" && "${NOTIFY_ON_SUCCESS:-0}" == "1" ]]; then
+        send_notify "✅ 证书自动续签成功" "域名: ${dom}
+新到期时间: ${end_str} (剩余 ${days_left} 天)
+节点与 HTTPS 订阅已自动热重载。" || true
+      fi
+    fi
+
+    if [[ -n "${serial}" ]]; then
+      state_json="$(echo "${state_json}" | jq --arg k "${tag}_serial" --arg v "${serial}" '.[$k]=$v' 2>/dev/null || echo "${state_json}")"
+    fi
+  done
+
+  printf '%s\n' "${state_json}" > "${CERT_STATE_FILE}"
+  chmod 600 "${CERT_STATE_FILE}"
+}
+
+do_cert_notify_manage() {
+  load_env || return 1
+  while true; do
+    echo ""
+    echo -e "${CYAN}--- 证书续签告警推送通知（零常驻 cron 每日巡检，消息自带机器标识）---${NC}"
+    if [[ "${NOTIFY_ENABLE:-0}" == "1" ]]; then
+      echo -e "当前状态 : ${GREEN}已开启${NC} | 通道: ${GREEN}${NOTIFY_TYPE}${NC} | 机器标识: ${GREEN}${NOTIFY_NODE_LABEL}${NC}"
+      echo -e "提醒策略 : $( [[ "${NOTIFY_ON_SUCCESS:-0}" == "1" ]] && echo "续签失败告警 + 续签成功报平安" || echo "仅续签失败时告警（平时静默零打扰）" )"
+    else
+      echo -e "当前状态 : ${YELLOW}未开启${NC}"
+    fi
+    echo "1. 配置 Telegram Bot 推送（⭐ 推荐：电脑+手机同步收）"
+    echo "2. 配置 iPhone Bark 推送（⭐ 推荐：苹果原生效锁屏弹窗，不依赖代理）"
+    echo "3. 配置企业微信群机器人 Webhook 推送"
+    echo "4. 修改本机推送备注名（多台 VPS 时用于区分是哪台机器，当前: ${NOTIFY_NODE_LABEL}）"
+    echo "5. 切换提醒策略（仅失败告警 / 失败和成功都提醒）"
+    echo "6. 立即发送一条测试消息（验证手机能否秒收）"
+    echo "7. 关闭证书续签推送通知"
+    echo "0. 返回"
+    read -e -r -p "请选择 [0-7]: " nc
+    case "${nc}" in
+      1)
+        local lbl tg_tok tg_cid
+        read -e -r -p "请给这台 VPS 起个推送备注名（如 新加坡甲骨文 / 美西备用机）[${NOTIFY_NODE_LABEL}]: " lbl
+        NOTIFY_NODE_LABEL="${lbl:-${NOTIFY_NODE_LABEL}}"
+        read -r -s -p "请输入 Telegram Bot Token（从 @BotFather 获取，输入不回显）: " tg_tok; echo ""
+        tg_tok="$(echo "${tg_tok}" | tr -d '[:space:]')"
+        [[ -n "${tg_tok}" ]] || { err "Bot Token 不能为空"; continue; }
+        read -e -r -p "请输入你的 Telegram Chat ID（纯数字，如 123456789）[${NOTIFY_TG_CHAT_ID}]: " tg_cid
+        tg_cid="$(echo "${tg_cid:-${NOTIFY_TG_CHAT_ID}}" | tr -d '[:space:]')"
+        [[ -n "${tg_cid}" ]] || { err "Chat ID 不能为空"; continue; }
+        NOTIFY_TYPE="telegram"
+        NOTIFY_TG_TOKEN="${tg_tok}"
+        NOTIFY_TG_CHAT_ID="${tg_cid}"
+        NOTIFY_ENABLE="1"
+        save_env
+        ensure_cert_watchdog_cron
+        info "正在发送测试消息到 Telegram..."
+        if send_notify "✅ 证书巡检通知配置成功" "域名: ${TLS_DOMAIN:-尚未绑定}
+后续每日 04:17 自动静默巡检，一旦证书自动续签失败将第一时间推送告警。"; then
+          info "测试消息发送成功！请查看你的 Telegram，确认能看到「[${NOTIFY_NODE_LABEL}]」标识。"
+        else
+          err "测试消息发送失败！请检查 Bot Token、Chat ID 是否正确，以及是否已先给机器人点过 Start。"
+        fi
+        ;;
+      2)
+        local lbl bark_u
+        read -e -r -p "请给这台 VPS 起个推送备注名（如 新加坡甲骨文 / 美西备用机）[${NOTIFY_NODE_LABEL}]: " lbl
+        NOTIFY_NODE_LABEL="${lbl:-${NOTIFY_NODE_LABEL}}"
+        read -r -s -p "请输入 Bark 专属推送 URL（如 https://api.day.app/你的Key，输入不回显）: " bark_u; echo ""
+        bark_u="$(echo "${bark_u}" | tr -d '[:space:]')"
+        [[ "${bark_u}" == http* ]] || { err "Bark URL 格式无效（应以 https:// 开头）"; continue; }
+        NOTIFY_TYPE="bark"
+        NOTIFY_BARK_URL="${bark_u}"
+        NOTIFY_ENABLE="1"
+        save_env
+        ensure_cert_watchdog_cron
+        info "正在发送测试消息到 iPhone Bark..."
+        if send_notify "✅ 证书巡检通知配置成功" "域名: ${TLS_DOMAIN:-尚未绑定}，后续续签异常将自动推送到此设备。"; then
+          info "测试消息发送成功！请查看你的 iPhone 弹窗。"
+        else
+          err "Bark 推送失败，请检查 URL 是否复制完整。"
+        fi
+        ;;
+      3)
+        local lbl we_u
+        read -e -r -p "请给这台 VPS 起个推送备注名（如 新加坡甲骨文）[${NOTIFY_NODE_LABEL}]: " lbl
+        NOTIFY_NODE_LABEL="${lbl:-${NOTIFY_NODE_LABEL}}"
+        read -r -s -p "请输入企业微信群机器人 Webhook URL（输入不回显）: " we_u; echo ""
+        we_u="$(echo "${we_u}" | tr -d '[:space:]')"
+        [[ "${we_u}" == http* ]] || { err "Webhook URL 格式无效"; continue; }
+        NOTIFY_TYPE="wecom"
+        NOTIFY_WECOM_URL="${we_u}"
+        NOTIFY_ENABLE="1"
+        save_env
+        ensure_cert_watchdog_cron
+        info "正在发送测试消息到企业微信..."
+        if send_notify "✅ 证书巡检通知配置成功" "域名: ${TLS_DOMAIN:-尚未绑定}，后续续签异常将自动告警。"; then
+          info "测试消息发送成功！"
+        else
+          err "企业微信推送失败，请检查 Webhook 地址。"
+        fi
+        ;;
+      4)
+        local lbl
+        read -e -r -p "请输入新的机器推送备注名 [${NOTIFY_NODE_LABEL}]: " lbl
+        NOTIFY_NODE_LABEL="${lbl:-${NOTIFY_NODE_LABEL}}"
+        save_env
+        info "本机推送备注名已更新为: ${GREEN}${NOTIFY_NODE_LABEL}${NC}"
+        ;;
+      5)
+        if [[ "${NOTIFY_ON_SUCCESS:-0}" == "1" ]]; then
+          NOTIFY_ON_SUCCESS="0"
+          info "已切换为：仅在证书续签失败时告警（平时静默）"
+        else
+          NOTIFY_ON_SUCCESS="1"
+          info "已切换为：续签失败告警 + 续签成功报平安"
+        fi
+        save_env
+        ;;
+      6)
+        if [[ "${NOTIFY_ENABLE:-0}" != "1" ]]; then
+          warn "请先通过 1/2/3 配置推送通道"
+          continue
+        fi
+        if send_notify "🔔 手动测试通知" "域名: ${TLS_DOMAIN:-尚未绑定}
+这是一条来自 ${NOTIFY_NODE_LABEL} 的测试消息，收到即代表告警通道畅通！"; then
+          info "测试消息已送达！"
+        else
+          err "测试消息发送失败，请检查网络或重新配置凭据"
+        fi
+        ;;
+      7)
+        NOTIFY_ENABLE="0"
+        save_env
+        remove_cert_watchdog_cron
+        info "已关闭证书续签推送通知并移除巡检任务"
+        ;;
+      0) return 0 ;;
+      *) warn "请输入 0-7" ;;
+    esac
+  done
 }
 
 do_cdn_setup() {
@@ -1871,12 +2362,14 @@ do_cdn_setup() {
   CDN_PORT="${cdn_p}"
   CDN_EDGE_HOST="${cdn_edge}"
   [[ -n "${CDN_WS_PATH:-}" ]] || CDN_WS_PATH="/ws-$(openssl rand -hex 6)"
+  [[ -n "${CDN_UUID:-}" ]] || CDN_UUID="$("${BIN_PATH}" generate uuid 2>/dev/null || echo "${UUID}")"
 
   save_env
   render_configs
   open_firewall
   reload_sing_box
-  info "Cloudflare CDN 复活甲兜底节点 (${NODE_PREFIX}-CDN-复活备用) 已热重载开启！"
+  info "Cloudflare CDN 复活甲兜底节点 (${NODE_PREFIX}-CDN-复活备用) 已热重载开启（已分配独立 CDN_UUID）！"
+  echo -e "${YELLOW}[云防火墙必看提醒] 若使用甲骨文 OCI / 阿里云 / AWS 等云主机，请务必到云商后台「安全列表 / 安全组」手动放行入站 TCP 端口 ${CDN_PORT}，否则 Cloudflare 边缘将无法回源！${NC}"
   info "该节点平时不会进入自动测速池、不影响日常网速；仅在直连受阻时兜底。请到各端点击「更新订阅」即可同步！"
   show_nodes
 }
@@ -1885,7 +2378,7 @@ do_domain_tls() {
   load_env || return 1
   local acme_bin="/root/.acme.sh/acme.sh"
   echo ""
-  echo -e "${CYAN}--- 绑定域名 / 真 TLS 证书 / Cloudflare CDN 复活甲兜底 ---${NC}"
+  echo -e "${CYAN}--- 绑定域名 / 真 TLS 证书 / Cloudflare CDN 复活甲 / 续签通知 ---${NC}"
   if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
     local expire_date
     expire_date="$(openssl x509 -enddate -noout -in "${TLS_CERT_FILE}" 2>/dev/null | cut -d'=' -f2 || echo unknown)"
@@ -1898,13 +2391,19 @@ do_domain_tls() {
   else
     echo -e "CDN 复活甲兜底 : ${YELLOW}未开启${NC}（直连被阻断时的应急救命通道，平时不参与测速）"
   fi
+  if [[ "${NOTIFY_ENABLE:-0}" == "1" ]]; then
+    echo -e "续签告警推送   : ${GREEN}已开启${NC} (${NOTIFY_TYPE} | 机器标识: ${NOTIFY_NODE_LABEL})"
+  else
+    echo -e "续签告警推送   : ${YELLOW}未开启${NC}（支持 Telegram / iPhone Bark / 企业微信）"
+  fi
   echo "1. 一键绑定 Cloudflare 灰云子域名并签发真证书（主力直连 + HTTPS 订阅）"
   echo "2. 解绑主力域名，恢复无域名自签模式"
   echo "3. 查看当前证书到期时间与 acme.sh 自动续签任务"
   echo "4. 开启 / 配置 Cloudflare CDN 复活甲兜底节点（需另建橙云子域名）"
   echo "5. 关闭 Cloudflare CDN 复活甲兜底节点"
+  echo "6. 配置证书续签告警推送通知（Telegram / Bark / 企业微信，带机器标识）"
   echo "0. 返回"
-  read -e -r -p "请选择 [0-5]: " dc
+  read -e -r -p "请选择 [0-6]: " dc
   case "${dc}" in
     1)
       local domain cf_token
@@ -1912,7 +2411,7 @@ do_domain_tls() {
       domain="${domain:-${TLS_DOMAIN}}"
       domain="$(echo "${domain}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
       [[ -n "${domain}" && "${domain}" == *.* ]] || { err "域名格式无效"; return 1; }
-      read -e -r -p "请输入 Cloudflare 最小权限 DNS API Token (CF_Token): " cf_token
+      read -r -s -p "请输入 Cloudflare 最小权限 DNS API Token (CF_Token，输入不回显): " cf_token; echo ""
       cf_token="$(echo "${cf_token}" | tr -d '[:space:]')"
       [[ -n "${cf_token}" ]] || { err "CF_Token 不能为空"; return 1; }
 
@@ -1936,10 +2435,11 @@ do_domain_tls() {
       fi
 
       mkdir -p "${BASE_DIR}"
+      chmod 700 "${BASE_DIR}"
       "${acme_bin}" --install-cert -d "${domain}" --ecc \
         --fullchain-file "${TLS_CERT_FILE}" \
         --key-file "${TLS_KEY_FILE}" \
-        --reloadcmd "chmod 600 ${TLS_KEY_FILE} && systemctl reload ${SERVICE_NAME} && systemctl restart ${SUB_SERVICE_NAME}"
+        --reloadcmd "chmod 600 ${TLS_KEY_FILE} && systemctl reload ${SERVICE_NAME} && (systemctl is-active --quiet ${SUB_SERVICE_NAME} && systemctl restart ${SUB_SERVICE_NAME} || true)"
       chmod 600 "${TLS_KEY_FILE}"
 
       TLS_DOMAIN="${domain}"
@@ -1947,7 +2447,9 @@ do_domain_tls() {
       write_sub_server
       render_configs
       reload_sing_box
-      systemctl restart "${SUB_SERVICE_NAME}"
+      if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
+        systemctl restart "${SUB_SERVICE_NAME}"
+      fi
       sleep 1
 
       if curl -fsSL --max-time 6 -o /dev/null "https://${TLS_DOMAIN}:${SUB_PORT}/${SUB_TOKEN}" 2>/dev/null; then
@@ -1989,6 +2491,7 @@ do_domain_tls() {
       reload_sing_box
       info "已关闭 Cloudflare CDN 复活甲兜底节点（请刷新客户端订阅同步）"
       ;;
+    6) do_cert_notify_manage ;;
     *) ;;
   esac
 }
@@ -2079,6 +2582,8 @@ do_uninstall() {
   systemctl disable "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" 2>/dev/null || true
   rm -f "${SERVICE_PATH}" "${SUB_SERVICE_PATH}" "${BIN_PATH}" "${CLI_PATH}" "${LEGACY_CLI_PATH}" "${SYSCTL_PATH}"
   clear_hop
+  clear_firewall_allow
+  remove_cert_watchdog_cron
   rm -rf "${BASE_DIR}"
   systemctl daemon-reload
   info "卸载完成"
@@ -2110,17 +2615,17 @@ show_menu() {
     echo -e "${CYAN}========= VPS 极简节点管理 ${SCRIPT_VERSION} (快捷命令: sb) =========${NC}"
     echo -e "节点内核: ${st}   |   聚合订阅服务: ${sst}"
     [[ -n "${tf_line}" ]] && echo -e "${tf_line}"
-    echo "1. 全新一键安装 / 重置（4 协议 + 0-RTT + Brutal + IPv6 + 聚合订阅）"
+    echo "1. 全新一键安装 / 重置（4 协议 + 自适应BBR + IPv6 + 聚合订阅）"
     echo "2. 查看聚合订阅链接 & 小火箭扫码二维码"
     echo "3. 查看单节点链接 / 打印 Clash YAML"
-    echo "4. 订阅服务开关 / 重置私密订阅链接"
-    echo "5. 一键智能全自动调优（自动按本机硬件/延迟/带宽调至最佳）"
+    echo "4. 订阅服务开关 / 自定义名称 / 重置私密订阅链接"
+    echo "5. 一键智能全自动调优（自动按本机硬件/延迟调至最佳）"
     echo "6. WARP 原生解锁管理（支持自定义域名，廉价美机解锁 GPT/Netflix）"
     echo "7. 一键网络体检（三网回程 / AI与流媒体解锁 / 单线程测速）"
     echo "8. 一键拉取最新脚本并更新（GitHub 无损同步）"
-    echo "9. 更新官方 sing-box 内核"
+    echo "9. 更新官方 sing-box 内核（先校验配置再覆盖）"
     echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
-    echo "11. 绑定域名 / 真 TLS 证书 / Cloudflare CDN 复活甲兜底"
+    echo "11. 绑定域名 / 真 TLS 证书 / CDN 复活甲 / 续签告警通知"
     echo "12. 流量配额与手动校准（10TB 剩余显示 / 自定义月配额 / 重置日）"
     echo "13. 查看运行状态与日志 / 重启服务"
     echo "14. 彻底卸载"
@@ -2137,8 +2642,9 @@ show_menu() {
       7) do_check ;;
       8) do_self_update ;;
       9)
-        install_sing_box
-        if [[ -f "${CONFIG_FILE}" ]]; then "${BIN_PATH}" check -c "${CONFIG_FILE}" && systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"; fi
+        if install_sing_box && [[ -f "${CONFIG_FILE}" ]]; then
+          systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"
+        fi
         ;;
       10) do_harden ;;
       11) do_domain_tls ;;
@@ -2187,6 +2693,14 @@ case "${1:-}" in
     ;;
   --cdn)
     do_cdn_setup
+    exit 0
+    ;;
+  --cert-notify)
+    do_cert_notify_manage
+    exit 0
+    ;;
+  --cert-watchdog)
+    do_cert_watchdog
     exit 0
     ;;
   --traffic)

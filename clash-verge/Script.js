@@ -1,4 +1,4 @@
-// Clash Verge Rev 全局扩展分流脚本（节点用途解耦：日常自动测速 / AI 稳定防跳IP / 影音极速大带宽 + 大文件防偷跑直连 + CDN 复活甲智能隔离）
+// Clash Verge Rev 全局扩展分流脚本（节点用途解耦 + 校园网UDP自动回退TCP + HTTPS防劫持测速 + 代理拉取GitHub官方规则 + 大文件防偷跑直连 + CDN复活甲智能隔离）
 function main(config, profileName) {
   if (!config.proxies || config.proxies.length === 0) return config;
 
@@ -19,15 +19,15 @@ function main(config, profileName) {
   const nonCdnProxies = allProxies.filter((n) => !cdnRegex.test(n));
   const primaryProxies = nonCdnProxies.length > 0 ? nonCdnProxies : allProxies;
 
-  // 识别单地区纯自建节点订阅 vs 多地区/机场订阅（命中 >=2 个不同地区自动展开完整地区分组）
-  const regionTests = [
-    /新加坡|狮城|\bSG\b|Singapore/i,
-    /美国|\bUS\b|United States/i,
-    /日本|\bJP\b|Japan/i,
-    /香港|\bHK\b|Hong Kong/i,
-    /台湾|\bTW\b|Taiwan/i,
+  // 识别单地区纯自建节点订阅 vs 多地区/机场订阅（支持任意 2 位 ISO 地区前缀如 SG/US/JP/CA/DE，命中 >=2 个不同地区自动展开完整地区分组）
+  const regionDefs = [
+    { name: "🇭🇰 香港节点", regex: /香港|\bHK\b|Hong Kong/i },
+    { name: "🇸🇬 新加坡节点", regex: /新加坡|狮城|\bSG\b|Singapore/i },
+    { name: "🇯🇵 日本节点", regex: /日本|\bJP\b|Japan/i },
+    { name: "🇺🇸 美国节点", regex: /美国|\bUS\b|United States/i },
+    { name: "🇹🇼 台湾节点", regex: /台湾|\bTW\b|Taiwan/i },
   ];
-  const matchedRegionCount = regionTests.filter((re) => primaryProxies.some((n) => re.test(n))).length;
+  const matchedRegionCount = regionDefs.filter((r) => primaryProxies.some((n) => r.regex.test(n))).length;
   const isMultiRegion = matchedRegionCount >= 2;
   const isOracleOnly =
     !isMultiRegion &&
@@ -35,43 +35,36 @@ function main(config, profileName) {
       (name) =>
         name.includes("甲骨文") ||
         name.includes("instance-") ||
-        /^(SG|US|JP|HK|TW)-(Reality|Hy2|TUIC|AnyTLS|CDN)/i.test(name)
+        /^[A-Z]{2}-(Reality|Hy2|TUIC|AnyTLS|CDN)/i.test(name)
     );
 
-  // 按地区精确归类（避免“新西兰”误匹配进新加坡，且排除 CDN 兜底节点干扰日常测速）
-  const filterByRegex = (regex, pool = primaryProxies) => {
-    const matched = pool.filter((name) => regex.test(name));
-    return matched.length > 0 ? matched : ["DIRECT"];
-  };
+  // 严格过滤工具：绝不返回 DIRECT，避免空地区或未知前缀导致 AI/海外流量误直连
+  const filterByRegex = (regex, pool = primaryProxies) => pool.filter((name) => regex.test(name));
 
-  const hkProxies = filterByRegex(/香港|\bHK\b|Hong Kong/i);
-  const twProxies = filterByRegex(/台湾|\bTW\b|Taiwan/i);
-  const jpProxies = filterByRegex(/日本|\bJP\b|Japan/i);
-  const sgProxies = isOracleOnly ? primaryProxies : filterByRegex(/新加坡|狮城|\bSG\b|Singapore/i);
-  const usProxies = filterByRegex(/美国|\bUS\b|United States/i);
-  const aiPool = isOracleOnly
+  const aiMatched = isOracleOnly
     ? primaryProxies
     : filterByRegex(
         /新加坡|狮城|\bSG\b|Singapore|日本|\bJP\b|Japan|美国|\bUS\b|United States|台湾|\bTW\b|Taiwan/i
       );
+  const aiPool = aiMatched.length > 0 ? aiMatched : primaryProxies;
 
   // 节点用途解耦：
   // 1) AI 稳定序列：优先主力 IPv4（避免 IPv4/IPv6 混跳触发 ChatGPT / Claude 风控）-> IPv6 -> 末尾 CDN 复活兜底
   const aiStableOrder = [
     ...aiPool.filter((n) => !/IPv6/i.test(n)),
     ...aiPool.filter((n) => /IPv6/i.test(n)),
-    ...(isOracleOnly ? cdnProxies : []),
+    ...cdnProxies,
   ];
 
-  // 2) 影音极速序列：优先大带宽抗丢包的 Hysteria2 / TUIC 节点（若当前订阅无此类节点则自动回退到全部主力节点）
+  // 2) 影音极速序列：优先大带宽抗丢包的 Hysteria2 / TUIC，并通过「📺 影音自动」(fallback -> ⚡ 自动测速) 实现校园网禁 UDP 时无感自动回退 TCP
   const highBwMedia = primaryProxies.filter((n) => /Hy2|Hysteria|TUIC/i.test(n));
-  const mediaSpeedProxies = highBwMedia.length > 0 ? highBwMedia : primaryProxies;
-  const mediaFallbackTail = primaryProxies.filter((n) => !mediaSpeedProxies.includes(n));
+  const hasHighBwMedia = highBwMedia.length > 0;
+  const mediaFallbackTail = primaryProxies.filter((n) => !highBwMedia.includes(n));
+  const healthUrl = "https://www.gstatic.com/generate_204";
 
   // 2. 构建策略组
   let proxyGroups;
   if (isOracleOnly) {
-    // 自建主力用途解耦分组（日常网页 / AI 稳定防跳IP / 影音极速大带宽互不干扰）
     proxyGroups = [
       {
         name: "🚀 节点选择",
@@ -86,29 +79,43 @@ function main(config, profileName) {
       {
         name: "📺 影音流媒体",
         type: "select",
-        proxies: ["🎬 极速流媒体", "🚀 节点选择", "⚡ 自动测速", ...mediaSpeedProxies, ...mediaFallbackTail],
+        proxies: hasHighBwMedia
+          ? ["📺 影音自动", "🎬 极速流媒体", "🚀 节点选择", "⚡ 自动测速", ...highBwMedia, ...mediaFallbackTail]
+          : ["⚡ 自动测速", "🚀 节点选择", ...primaryProxies],
       },
+      ...(hasHighBwMedia
+        ? [
+            {
+              name: "📺 影音自动",
+              type: "fallback",
+              url: healthUrl,
+              interval: 120,
+              lazy: false,
+              proxies: ["🎬 极速流媒体", "⚡ 自动测速"],
+            },
+            {
+              name: "🎬 极速流媒体",
+              type: "url-test",
+              url: healthUrl,
+              interval: 120,
+              tolerance: 40,
+              lazy: false,
+              proxies: highBwMedia,
+            },
+          ]
+        : []),
       {
         name: "🛡️ 稳定防跳IP",
         type: "fallback",
-        url: "http://www.gstatic.com/generate_204",
+        url: healthUrl,
         interval: 120,
         lazy: false,
         proxies: aiStableOrder,
       },
       {
-        name: "🎬 极速流媒体",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 120,
-        tolerance: 40,
-        lazy: false,
-        proxies: mediaSpeedProxies,
-      },
-      {
         name: "⚡ 自动测速",
         type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
+        url: healthUrl,
         interval: 120,
         tolerance: 30,
         lazy: false,
@@ -121,101 +128,78 @@ function main(config, profileName) {
       },
     ];
   } else {
+    // 多地区/第三方机场模式：动态隐藏空地区组，绝不向任何代理组注入 DIRECT
+    const activeRegions = regionDefs
+      .map((r) => ({ name: r.name, proxies: filterByRegex(r.regex) }))
+      .filter((r) => r.proxies.length > 0);
+    const activeRegionNames = activeRegions.map((r) => r.name);
+    const aiRegionNames = activeRegionNames.filter((n) => !n.includes("香港"));
+
     proxyGroups = [
       {
         name: "🚀 节点选择",
         type: "select",
-        proxies: [
-          "⚡ 自动测速",
-          "🛡️ 稳定防跳IP",
-          "🤖 AI 专用",
-          "🇭🇰 香港节点",
-          "🇸🇬 新加坡节点",
-          "🇯🇵 日本节点",
-          "🇺🇸 美国节点",
-          "🇹🇼 台湾节点",
-          ...allProxies,
-        ],
+        proxies: ["⚡ 自动测速", "🛡️ 稳定防跳IP", "🤖 AI 专用", ...activeRegionNames, ...allProxies],
       },
       {
         name: "🤖 AI 专用",
         type: "select",
-        proxies: ["🛡️ 稳定防跳IP", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇯🇵 日本节点", ...aiStableOrder],
+        proxies: ["🛡️ 稳定防跳IP", ...aiRegionNames, ...aiStableOrder],
       },
       {
         name: "📺 影音流媒体",
         type: "select",
         proxies: [
-          "🎬 极速流媒体",
+          ...(hasHighBwMedia ? ["📺 影音自动", "🎬 极速流媒体"] : []),
           "🚀 节点选择",
-          "🇭🇰 香港节点",
-          "🇹🇼 台湾节点",
-          "🇸🇬 新加坡节点",
-          "🇯🇵 日本节点",
-          "🇺🇸 美国节点",
+          ...activeRegionNames,
         ],
       },
+      ...(hasHighBwMedia
+        ? [
+            {
+              name: "📺 影音自动",
+              type: "fallback",
+              url: healthUrl,
+              interval: 120,
+              lazy: false,
+              proxies: ["🎬 极速流媒体", "⚡ 自动测速"],
+            },
+            {
+              name: "🎬 极速流媒体",
+              type: "url-test",
+              url: healthUrl,
+              interval: 120,
+              tolerance: 40,
+              lazy: false,
+              proxies: highBwMedia,
+            },
+          ]
+        : []),
       {
         name: "🛡️ 稳定防跳IP",
         type: "fallback",
-        url: "http://www.gstatic.com/generate_204",
+        url: healthUrl,
         interval: 120,
         lazy: false,
         proxies: aiStableOrder,
       },
       {
-        name: "🎬 极速流媒体",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 120,
-        tolerance: 40,
-        lazy: false,
-        proxies: mediaSpeedProxies,
-      },
-      {
         name: "⚡ 自动测速",
         type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
+        url: healthUrl,
         interval: 120,
         tolerance: 30,
         lazy: false,
         proxies: primaryProxies,
       },
-      {
-        name: "🇭🇰 香港节点",
+      ...activeRegions.map((r) => ({
+        name: r.name,
         type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
+        url: healthUrl,
         interval: 300,
-        proxies: hkProxies,
-      },
-      {
-        name: "🇸🇬 新加坡节点",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        proxies: sgProxies,
-      },
-      {
-        name: "🇯🇵 日本节点",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        proxies: jpProxies,
-      },
-      {
-        name: "🇺🇸 美国节点",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        proxies: usProxies,
-      },
-      {
-        name: "🇹🇼 台湾节点",
-        type: "url-test",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 300,
-        proxies: twProxies,
-      },
+        proxies: r.proxies,
+      })),
       {
         name: "🎯 全球直连",
         type: "select",
@@ -226,69 +210,77 @@ function main(config, profileName) {
 
   config["proxy-groups"] = proxyGroups;
 
-  // 3. 挂载外部规则集（每 24 小时自动更新，并有本地缓存和 GEOIP,CN 兜底）
-  const ruleProviderCommon = { type: "http", behavior: "domain", interval: 86400 };
+  // 3. 挂载外部规则集（经代理从 GitHub 官方源稳定拉取，摆脱 jsDelivr 在国内时好时坏，每 24 小时自动更新）
+  const ruleProviderCommon = {
+    type: "http",
+    behavior: "domain",
+    interval: 86400,
+    proxy: "🚀 节点选择",
+  };
   config["rule-providers"] = {
     reject: {
       ...ruleProviderCommon,
-      url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt",
+      url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/reject.txt",
       path: "./ruleset/reject.yaml",
     },
     direct: {
       ...ruleProviderCommon,
-      url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt",
+      url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/direct.txt",
       path: "./ruleset/direct.yaml",
     },
     private: {
       ...ruleProviderCommon,
-      url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/private.txt",
+      url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/private.txt",
       path: "./ruleset/private.yaml",
     },
     cncidr: {
       ...ruleProviderCommon,
       behavior: "ipcidr",
-      url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt",
+      url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/cncidr.txt",
       path: "./ruleset/cncidr.yaml",
     },
     lancidr: {
       ...ruleProviderCommon,
       behavior: "ipcidr",
-      url: "https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/lancidr.txt",
+      url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt",
       path: "./ruleset/lancidr.yaml",
     },
     ai: {
       ...ruleProviderCommon,
       behavior: "classical",
-      url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-ai-!cn.yaml",
+      url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/category-ai-!cn.yaml",
       path: "./ruleset/ai.yaml",
     },
     youtube: {
       ...ruleProviderCommon,
       behavior: "classical",
-      url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/youtube.yaml",
+      url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.yaml",
       path: "./ruleset/youtube.yaml",
     },
     netflix: {
       ...ruleProviderCommon,
       behavior: "classical",
-      url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/netflix.yaml",
+      url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.yaml",
       path: "./ruleset/netflix.yaml",
     },
   };
 
-  // 4. 定义分流优先级（VPS 纯 IP 自动直连防 SSH 套娃断连，域名不强行直连防刷新订阅撞 SNI 阻断）
+  // 4. 定义分流优先级（仅对合法纯 IPv4/IPv6 VPS 服务器直连防 SSH 套娃断连，域名不占名额也不强行直连）
   const vpsDirectRules = [];
-  const seenHosts = new Set();
+  const seenIps = new Set();
+  const ipv4Re = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+  const ipv6Re = /^[0-9a-fA-F:]+$/;
   for (const p of validProxies) {
-    const h = p && p.server ? String(p.server).trim() : "";
-    if (!h || seenHosts.has(h)) continue;
-    seenHosts.add(h);
-    if (seenHosts.size > 20) break;
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    const h = p && p.server ? String(p.server).trim().replace(/^\[|\]$/g, "") : "";
+    if (!h || seenIps.has(h)) continue;
+    if (ipv4Re.test(h)) {
+      seenIps.add(h);
       vpsDirectRules.push(`IP-CIDR,${h}/32,🎯 全球直连,no-resolve`);
-    } else if (h.includes(":")) {
+    } else if (ipv6Re.test(h) && (h.match(/:/g) || []).length >= 2) {
+      seenIps.add(h);
       vpsDirectRules.push(`IP-CIDR6,${h}/128,🎯 全球直连,no-resolve`);
     }
+    if (seenIps.size >= 20) break;
   }
 
   // 大文件下载防偷跑直连（Apple 系统更新/App Store、Windows Update、Steam 游戏本体下载 CDN 均直连满速，Steam 商店社区仍走代理）
