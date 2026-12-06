@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.7.2 (快捷命令: sb)
-# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征)
-# 内置：Cloudflare域名真TLS证书与双栈防卡死HTTPS订阅 + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
+# VPS 极简节点管理脚本 v2.8.0 (快捷命令: sb)
+# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
+# 内置：Cloudflare域名真TLS证书与双栈自适应HTTPS订阅(自动命名/定时刷新/HEAD支持) + 实时月流量进度条与手动校准 + 防BT封号与内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 低扎堆SNI优选 + 日志封顶 + 双栈IPv6 + 原生WARP + 一键体检 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.7.2"
+SCRIPT_VERSION="v2.8.0"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -30,6 +30,8 @@ CERT_FILE="${BASE_DIR}/cert.pem"
 KEY_FILE="${BASE_DIR}/key.pem"
 TLS_CERT_FILE="${BASE_DIR}/fullchain.pem"
 TLS_KEY_FILE="${BASE_DIR}/privkey.pem"
+CDN_CERT_FILE="${BASE_DIR}/cdn-fullchain.pem"
+CDN_KEY_FILE="${BASE_DIR}/cdn-privkey.pem"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
 info() { echo -e "${GREEN}[INFO]${NC} $*"; }
@@ -54,6 +56,17 @@ pick_free_port() {
     p=$(( (RANDOM % 20000) + 35000 ))
   done
   echo "${p}"
+}
+
+pick_cf_https_port() {
+  local p
+  for p in 2053 2083 2087 2096 8443; do
+    if ! ss -tuln 2>/dev/null | grep -qE ":${p}[[:space:]]"; then
+      echo "${p}"
+      return 0
+    fi
+  done
+  echo "2053"
 }
 
 detect_ipv4() {
@@ -245,6 +258,9 @@ open_firewall() {
     ufw allow "${TUIC_PORT}/udp" >/dev/null 2>&1 || true
     ufw allow "${ANYTLS_PORT}/tcp" >/dev/null 2>&1 || true
     ufw allow "${SUB_PORT}/tcp" >/dev/null 2>&1 || true
+    if [[ "${CDN_ENABLE:-0}" == "1" ]]; then
+      ufw allow "${CDN_PORT}/tcp" >/dev/null 2>&1 || true
+    fi
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       ufw allow "${HY2_HOP_START}:${HY2_HOP_END}/udp" >/dev/null 2>&1 || true
     fi
@@ -254,6 +270,9 @@ open_firewall() {
     firewall-cmd --permanent --add-port="${TUIC_PORT}/udp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="${ANYTLS_PORT}/tcp" >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port="${SUB_PORT}/tcp" >/dev/null 2>&1 || true
+    if [[ "${CDN_ENABLE:-0}" == "1" ]]; then
+      firewall-cmd --permanent --add-port="${CDN_PORT}/tcp" >/dev/null 2>&1 || true
+    fi
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       firewall-cmd --permanent --add-port="${HY2_HOP_START}-${HY2_HOP_END}/udp" >/dev/null 2>&1 || true
     fi
@@ -267,6 +286,9 @@ open_firewall() {
     iptables_allow_before_reject "${bin}" udp "${TUIC_PORT}"
     iptables_allow_before_reject "${bin}" tcp "${ANYTLS_PORT}"
     iptables_allow_before_reject "${bin}" tcp "${SUB_PORT}"
+    if [[ "${CDN_ENABLE:-0}" == "1" ]]; then
+      iptables_allow_before_reject "${bin}" tcp "${CDN_PORT}"
+    fi
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       iptables_allow_before_reject "${bin}" udp "${HY2_HOP_START}:${HY2_HOP_END}"
     fi
@@ -297,6 +319,12 @@ ensure_v2_defaults() {
   WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.192.1}"
   WARP_EXTRA_DOMAINS="${WARP_EXTRA_DOMAINS:-}"
   TLS_DOMAIN="${TLS_DOMAIN:-}"
+  CDN_ENABLE="${CDN_ENABLE:-0}"
+  CDN_DOMAIN="${CDN_DOMAIN:-}"
+  CDN_PORT="${CDN_PORT:-2053}"
+  CDN_WS_PATH="${CDN_WS_PATH:-/ws-$(openssl rand -hex 6)}"
+  CDN_EDGE_HOST="${CDN_EDGE_HOST:-}"
+  SUB_NAME="${SUB_NAME:-}"
   TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB:-10240}"
   TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY:-1}"
   TRAFFIC_OFFSET_BYTES="${TRAFFIC_OFFSET_BYTES:-0}"
@@ -332,6 +360,12 @@ ANYTLS_PORT="${ANYTLS_PORT}"
 ANYTLS_PASS="${ANYTLS_PASS}"
 SELF_SNI="${SELF_SNI}"
 TLS_DOMAIN="${TLS_DOMAIN}"
+CDN_ENABLE="${CDN_ENABLE}"
+CDN_DOMAIN="${CDN_DOMAIN}"
+CDN_PORT="${CDN_PORT}"
+CDN_WS_PATH="${CDN_WS_PATH}"
+CDN_EDGE_HOST="${CDN_EDGE_HOST}"
+SUB_NAME="${SUB_NAME}"
 TRAFFIC_LIMIT_GB="${TRAFFIC_LIMIT_GB}"
 TRAFFIC_RESET_DAY="${TRAFFIC_RESET_DAY}"
 TRAFFIC_OFFSET_BYTES="${TRAFFIC_OFFSET_BYTES}"
@@ -358,7 +392,7 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys
+import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, urllib.parse
 
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
@@ -494,19 +528,31 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
     sys_version = ""
 
-    def do_GET(self):
-        path = self.path.split("?", 1)[0].rstrip("/")
+    def _serve(self, send_body=True):
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path.rstrip("/")
+        qs = urllib.parse.parse_qs(parsed.query)
+        forced_target = (qs.get("target") or [""])[0].lower()
         ua = (self.headers.get("User-Agent") or "").lower()
         target = None
+        is_yaml = False
         ctype = "text/plain; charset=utf-8"
         if path == f"/{TOKEN}/clash.yaml":
             target = os.path.join(BASE, "clash.yaml")
+            is_yaml = True
             ctype = "text/yaml; charset=utf-8"
         elif path == f"/{TOKEN}/sub.txt":
             target = os.path.join(BASE, "sub.txt")
         elif path == f"/{TOKEN}":
-            if any(k in ua for k in ("clash", "mihomo", "verge", "stash")):
+            if forced_target in ("clash", "mihomo", "yaml"):
                 target = os.path.join(BASE, "clash.yaml")
+                is_yaml = True
+                ctype = "text/yaml; charset=utf-8"
+            elif forced_target in ("v2ray", "sr", "shadowrocket", "base64", "txt"):
+                target = os.path.join(BASE, "sub.txt")
+            elif any(k in ua for k in ("clash", "mihomo", "verge", "stash", "flclash", "meta")):
+                target = os.path.join(BASE, "clash.yaml")
+                is_yaml = True
                 ctype = "text/yaml; charset=utf-8"
             else:
                 target = os.path.join(BASE, "sub.txt")
@@ -516,19 +562,35 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if send_body:
+                self.wfile.write(body)
             return
         with open(target, "rb") as f:
             data = f.read()
+        env = read_env_map()
+        prefix = env.get("NODE_PREFIX", "SG") or "SG"
+        sub_name = (env.get("SUB_NAME", "") or f"{prefix}-VPS").strip()
+        safe_ascii = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_.")) else "_" for ch in sub_name) or "VPS-Sub"
+        ext = ".yaml" if is_yaml else ".txt"
+        disp = f'attachment; filename="{safe_ascii}{ext}"; filename*=UTF-8\'\'{urllib.parse.quote(sub_name)}'
         stats = get_traffic_stats()
         userinfo = f"upload=0; download={stats['used_bytes']}; total={stats['total_bytes']}; expire={stats['next_reset_ts']}"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Content-Disposition", disp)
         self.send_header("Profile-Update-Interval", "24")
         self.send_header("Subscription-Userinfo", userinfo)
         self.end_headers()
-        self.wfile.write(data)
+        if send_body:
+            self.wfile.write(data)
+
+    def do_GET(self):
+        self._serve(send_body=True)
+
+    def do_HEAD(self):
+        self._serve(send_body=False)
 
     def log_message(self, format, *args):
         pass
@@ -602,6 +664,36 @@ render_configs() {
   local hy2_obfs_json=""
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     hy2_obfs_json="\"obfs\": { \"type\": \"salamander\", \"password\": \"${HY2_OBFS_PASS}\" },"
+  fi
+
+  # 1.5 可选 Cloudflare CDN 复活甲兜底入站（VLESS + WebSocket + TLS，仅在直连受阻时应急，不影响日常直连速度）
+  local cdn_inbound_json="" cdn_active="0" cdn_cert="${CERT_FILE}" cdn_key="${KEY_FILE}"
+  if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
+    cdn_active="1"
+    if [[ -s "${CDN_CERT_FILE}" && -s "${CDN_KEY_FILE}" ]]; then
+      cdn_cert="${CDN_CERT_FILE}"
+      cdn_key="${CDN_KEY_FILE}"
+    fi
+    cdn_inbound_json=$(cat <<CEOF
+    ,{
+      "type": "vless",
+      "tag": "vless-cdn-ws",
+      "listen": "::",
+      "listen_port": ${CDN_PORT},
+      "users": [{ "uuid": "${UUID}" }],
+      "transport": {
+        "type": "ws",
+        "path": "${CDN_WS_PATH}"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "${CDN_DOMAIN}",
+        "certificate_path": "${cdn_cert}",
+        "key_path": "${cdn_key}"
+      }
+    }
+CEOF
+)
   fi
 
   # 2. 可选原生 WARP WireGuard Endpoint 与分流规则
@@ -728,6 +820,7 @@ print(json.dumps(merged))
         "key_path": "${active_key}"
       }
     }
+${cdn_inbound_json}
   ],
 ${warp_endpoints_json}
   "outbounds": [{ "type": "direct", "tag": "direct" }],
@@ -762,6 +855,8 @@ EOF
   local n_anytls="${p}-AnyTLS-抗封备用"
   local n_vless_v6="${p}-Reality-IPv6晚高峰"
   local n_hy2_v6="${p}-Hy2-IPv6极速"
+  local n_cdn="${p}-CDN-复活备用"
+  local cdn_client_host="${CDN_EDGE_HOST:-${CDN_DOMAIN}}"
 
   local mport_q="" obfs_q=""
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
@@ -786,6 +881,11 @@ EOF
     cat >> "${LINKS_FILE}" <<EOF
 vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless_v6}")
 hysteria2://${HY2_PASS}@[${SERVER_IPV6}]:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2_v6}")
+EOF
+  fi
+  if [[ "${cdn_active}" == "1" ]]; then
+    cat >> "${LINKS_FILE}" <<EOF
+vless://${UUID}@${cdn_client_host}:${CDN_PORT}?encryption=none&security=tls&sni=${CDN_DOMAIN}&fp=chrome&type=ws&host=${CDN_DOMAIN}&path=$(urlencode "${CDN_WS_PATH}")#$(urlencode "${n_cdn}")
 EOF
   fi
   base64 -w 0 "${LINKS_FILE}" > "${SUB_FILE}" 2>/dev/null || base64 "${LINKS_FILE}" | tr -d '\n' > "${SUB_FILE}"
@@ -894,9 +994,13 @@ EOF
     skip-cert-verify: ${clash_skip_verify}
 EOF
 
-  local all_names="${n_vless}, ${n_hy2}, ${n_tuic}, ${n_anytls}"
+  local primary_names="${n_vless}, ${n_hy2}, ${n_tuic}, ${n_anytls}"
+  local media_names="${n_hy2}, ${n_tuic}"
+  local all_names="${primary_names}"
   if [[ "${has_v6}" == "1" ]]; then
-    all_names="${all_names}, ${n_vless_v6}, ${n_hy2_v6}"
+    primary_names="${primary_names}, ${n_vless_v6}, ${n_hy2_v6}"
+    media_names="${n_hy2}, ${n_hy2_v6}, ${n_tuic}"
+    all_names="${primary_names}"
     cat >> "${CLASH_FILE}" <<EOF
 
   - name: ${n_vless_v6}
@@ -939,6 +1043,28 @@ EOF
 EOF
   fi
 
+  if [[ "${cdn_active}" == "1" ]]; then
+    all_names="${all_names}, ${n_cdn}"
+    cat >> "${CLASH_FILE}" <<EOF
+
+  - name: ${n_cdn}
+    type: vless
+    server: ${cdn_client_host}
+    port: ${CDN_PORT}
+    uuid: ${UUID}
+    network: ws
+    udp: false
+    tls: true
+    servername: ${CDN_DOMAIN}
+    skip-cert-verify: false
+    client-fingerprint: chrome
+    ws-opts:
+      path: ${CDN_WS_PATH}
+      headers:
+        Host: ${CDN_DOMAIN}
+EOF
+  fi
+
   cat >> "${CLASH_FILE}" <<EOF
 
 proxy-groups:
@@ -948,19 +1074,29 @@ proxy-groups:
   - name: 🤖 AI 专用
     type: select
     proxies: [🛡️ 稳定防跳IP, ⚡ 自动测速, ${all_names}]
+  - name: 📺 影音流媒体
+    type: select
+    proxies: [🎬 极速流媒体, 🚀 节点选择, ⚡ 自动测速, ${media_names}, ${n_vless}]
   - name: 🛡️ 稳定防跳IP
     type: fallback
     url: http://www.gstatic.com/generate_204
     interval: 120
     lazy: false
     proxies: [${all_names}]
+  - name: 🎬 极速流媒体
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 120
+    tolerance: 40
+    lazy: false
+    proxies: [${media_names}]
   - name: ⚡ 自动测速
     type: url-test
     url: http://www.gstatic.com/generate_204
     interval: 120
     tolerance: 30
     lazy: false
-    proxies: [${all_names}]
+    proxies: [${primary_names}]
 
 rules:
   - IP-CIDR,${SERVER_IP}/32,DIRECT,no-resolve
@@ -1065,14 +1201,16 @@ show_nodes() {
   local sub_auto="${sub_scheme}://${sub_host}:${SUB_PORT}/${SUB_TOKEN}"
   local sub_clash="${sub_auto}/clash.yaml"
   local sub_sr="${sub_auto}/sub.txt"
-  local sr_qr="sub://$(printf '%s' "${sub_sr}" | base64 -w 0 2>/dev/null || printf '%s' "${sub_sr}" | base64 | tr -d '\n')#${NODE_PREFIX}-VPS"
+  local display_name="${SUB_NAME:-${NODE_PREFIX}-VPS}"
+  local sr_qr="sub://$(printf '%s' "${sub_auto}" | base64 -w 0 2>/dev/null || printf '%s' "${sub_auto}" | base64 | tr -d '\n')#$(urlencode "${display_name}")"
 
   echo ""
   echo -e "${CYAN}=================== 多设备一键聚合订阅 (${SCRIPT_VERSION}) ===================${NC}"
-  echo -e "${GREEN}★ 通用聚合订阅（Windows/Mac Clash & iPhone 小火箭全用这 1 个）:${NC}"
+  echo -e "${GREEN}★ 通用自适应聚合订阅（Windows/Mac Clash & iPhone 小火箭全用这 1 个，自动识别客户端并自动命名）:${NC}"
   echo -e "  ${YELLOW}${sub_auto}${NC}"
-  echo -e "  Clash 专用: ${sub_clash}"
-  echo -e "  小火箭专用: ${sub_sr}"
+  echo -e "  订阅名称  : ${GREEN}${display_name}${NC} (自动每 24h 刷新 | 附带实时流量进度条)"
+  echo -e "  Clash 兼容: ${sub_clash}"
+  echo -e "  小火箭兼容: ${sub_sr}"
   echo ""
   echo -e "${CYAN}------------------------- 节点与提速参数 -------------------------${NC}"
   echo -e "TLS 域名真证书  : ${tls_status}"
@@ -1086,6 +1224,11 @@ show_nodes() {
   echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
   echo -e "3) ${NODE_PREFIX}-TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
   echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${active_sni})"
+  if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
+    echo -e "5) ${NODE_PREFIX}-CDN-复活备用   : TCP ${GREEN}${CDN_PORT}${NC} (CF 橙云: ${CDN_DOMAIN} | WS 兜底，平时不参与测速)"
+  else
+    echo -e "Cloudflare CDN 复活甲: 未开启（如需防直连失联兜底，可在菜单 11 开启）"
+  fi
   if [[ "${WARP_ENABLE}" == "1" ]]; then
     echo -e "WARP AI/流媒体解锁: ${GREEN}已开启${NC} (Endpoint: ${WARP_ENDPOINT}:2408)"
   else
@@ -1261,6 +1404,12 @@ do_install() {
   REALITY_SNI="$(pick_best_sni)"
   SELF_SNI="www.bing.com"
   TLS_DOMAIN=""
+  CDN_ENABLE="0"
+  CDN_DOMAIN=""
+  CDN_PORT="$(pick_cf_https_port)"
+  CDN_WS_PATH="/ws-$(openssl rand -hex 6)"
+  CDN_EDGE_HOST=""
+  SUB_NAME=""
   TRAFFIC_LIMIT_GB="10240"
   TRAFFIC_RESET_DAY="1"
   TRAFFIC_OFFSET_BYTES="0"
@@ -1405,16 +1554,24 @@ do_sub_manage() {
   if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
     sst="${GREEN}运行中${NC}"
   fi
-  echo -e "\n订阅服务状态: ${sst} (端口: ${SUB_PORT})"
+  echo -e "\n订阅服务状态: ${sst} (端口: ${SUB_PORT} | 自动命名: ${GREEN}${SUB_NAME:-${NODE_PREFIX}-VPS}${NC})"
   echo "1. 开启订阅服务"
   echo "2. 临时关闭订阅服务（设备导入完后可关，更隐蔽）"
   echo "3. 重置订阅 Token 链接（旧链接立刻失效）"
+  echo "4. 自定义订阅显示名称（客户端导入时自动命名，如 SG甲骨文）"
   echo "0. 返回"
-  read -e -r -p "请选择 [0-3]: " sc
+  read -e -r -p "请选择 [0-4]: " sc
   case "${sc}" in
     1) systemctl enable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已开启" ;;
     2) systemctl disable --now "${SUB_SERVICE_NAME}" >/dev/null 2>&1 && info "订阅服务已关闭（不影响节点正常使用）" ;;
     3) SUB_TOKEN="$(openssl rand -hex 16)"; save_env; setup_systemd; info "订阅链接已重置"; show_nodes ;;
+    4)
+      local new_sub_name
+      read -e -r -p "请输入订阅名称（留空恢复默认 ${NODE_PREFIX}-VPS）[${SUB_NAME:-${NODE_PREFIX}-VPS}]: " new_sub_name
+      SUB_NAME="$(echo "${new_sub_name}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      save_env
+      info "订阅自动命名已更新为: ${GREEN}${SUB_NAME:-${NODE_PREFIX}-VPS}${NC}（无需重启服务，客户端刷新即生效）"
+      ;;
     *) ;;
   esac
 }
@@ -1655,23 +1812,99 @@ UEOF
   echo -e "  聚合订阅暴露面  : ${CYAN}${sub_st}${NC}"
 }
 
+do_cdn_setup() {
+  load_env || return 1
+  local acme_bin="/root/.acme.sh/acme.sh"
+  echo ""
+  echo -e "${CYAN}--- 开启 Cloudflare CDN 复活甲兜底节点（VLESS + WS + TLS）---${NC}"
+  echo -e "${YELLOW}[重要提醒]${NC} 请先在 Cloudflare DNS 为一个**独立子域名**（如 cdn.example.com）添加指向 ${GREEN}${SERVER_IP}${NC} 的 A 记录，并开启**小黄云（已代理）**！"
+  echo -e "           切勿给主力直连域名（${TLS_DOMAIN:-无}）开小黄云，否则直连 Hy2/TUIC/AnyTLS 和订阅会受阻。"
+  local cdn_dom cdn_p cdn_edge
+  read -e -r -p "请输入已开小黄云的 CDN 子域名 [${CDN_DOMAIN}]: " cdn_dom
+  cdn_dom="${cdn_dom:-${CDN_DOMAIN}}"
+  cdn_dom="$(echo "${cdn_dom}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  [[ -n "${cdn_dom}" && "${cdn_dom}" == *.* ]] || { err "域名格式无效"; return 1; }
+  if [[ -n "${TLS_DOMAIN:-}" && "${cdn_dom}" == "${TLS_DOMAIN}" ]]; then
+    err "CDN 子域名不能与主力直连域名 (${TLS_DOMAIN}) 相同！请单独新建一个子域名（如 cdn.${TLS_DOMAIN#*.}）并开小黄云"
+    return 1
+  fi
+
+  local def_port="${CDN_PORT:-$(pick_cf_https_port)}"
+  read -e -r -p "Cloudflare HTTPS 端口 (仅支持 2053/2083/2087/2096/8443) [${def_port}]: " cdn_p
+  cdn_p="${cdn_p:-${def_port}}"
+  if [[ ! "${cdn_p}" =~ ^(2053|2083|2087|2096|8443)$ ]]; then
+    err "Cloudflare 橙云仅支持 HTTPS 端口 2053 / 2083 / 2087 / 2096 / 8443"
+    return 1
+  fi
+
+  read -e -r -p "可选：Cloudflare 优选域名/优选 IP（一般直接回车留空，默认直连 ${cdn_dom}）[${CDN_EDGE_HOST}]: " cdn_edge
+  cdn_edge="$(echo "${cdn_edge:-${CDN_EDGE_HOST}}" | tr -d '[:space:]')"
+
+  # 若本机已有 acme.sh 且存有 CF_Token，自动为 CDN 域名签发独立真证书以支持 CF SSL=Full (Strict)
+  local has_saved_cf="0"
+  if [[ -x "${acme_bin}" && -f "/root/.acme.sh/account.conf" ]] && grep -q "SAVED_CF_Token=" /root/.acme.sh/account.conf 2>/dev/null; then
+    has_saved_cf="1"
+  fi
+  if [[ "${has_saved_cf}" == "1" ]]; then
+    local issue_ans
+    read -e -r -p "检测到本机已保存 Cloudflare API Token，是否为 ${cdn_dom} 自动签发独立真证书（支持 CF 严格 SSL）？[Y/n]: " issue_ans
+    if [[ "${issue_ans,,}" != "n" ]]; then
+      info "正在为 ${cdn_dom} 申请 Let's Encrypt ECC-256 证书（约 20~40 秒）..."
+      if "${acme_bin}" --issue --dns dns_cf -d "${cdn_dom}" --keylength ec-256 --server letsencrypt --force; then
+        mkdir -p "${BASE_DIR}"
+        "${acme_bin}" --install-cert -d "${cdn_dom}" --ecc \
+          --fullchain-file "${CDN_CERT_FILE}" \
+          --key-file "${CDN_KEY_FILE}" \
+          --reloadcmd "chmod 600 ${CDN_KEY_FILE} && systemctl reload ${SERVICE_NAME}"
+        chmod 600 "${CDN_KEY_FILE}"
+        info "CDN 独立真证书签发成功（兼容 Cloudflare SSL 完全严格模式）！"
+      else
+        warn "CDN 独立真证书签发失败，将自动回退使用源站自签证书（请确保 Cloudflare SSL/TLS 模式为「完全 Full」）"
+      fi
+    fi
+  else
+    warn "未检测到已存 Cloudflare API Token，CDN 源站将使用自签证书（请确保 Cloudflare 该域名的 SSL/TLS 模式设为「完全 Full」）"
+  fi
+
+  CDN_ENABLE="1"
+  CDN_DOMAIN="${cdn_dom}"
+  CDN_PORT="${cdn_p}"
+  CDN_EDGE_HOST="${cdn_edge}"
+  [[ -n "${CDN_WS_PATH:-}" ]] || CDN_WS_PATH="/ws-$(openssl rand -hex 6)"
+
+  save_env
+  render_configs
+  open_firewall
+  reload_sing_box
+  info "Cloudflare CDN 复活甲兜底节点 (${NODE_PREFIX}-CDN-复活备用) 已热重载开启！"
+  info "该节点平时不会进入自动测速池、不影响日常网速；仅在直连受阻时兜底。请到各端点击「更新订阅」即可同步！"
+  show_nodes
+}
+
 do_domain_tls() {
   load_env || return 1
   local acme_bin="/root/.acme.sh/acme.sh"
   echo ""
-  echo -e "${CYAN}--- 绑定域名与真 TLS 证书（Cloudflare DNS-01 自动签发/续签 + HTTPS 订阅）---${NC}"
+  echo -e "${CYAN}--- 绑定域名 / 真 TLS 证书 / Cloudflare CDN 复活甲兜底 ---${NC}"
   if [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" && -s "${TLS_KEY_FILE}" ]]; then
     local expire_date
     expire_date="$(openssl x509 -enddate -noout -in "${TLS_CERT_FILE}" 2>/dev/null | cut -d'=' -f2 || echo unknown)"
-    echo -e "当前状态: ${GREEN}已启用真证书${NC} | 域名: ${GREEN}${TLS_DOMAIN}${NC} | 到期: ${expire_date}"
+    echo -e "主力直连真证书 : ${GREEN}已启用${NC} | 域名: ${GREEN}${TLS_DOMAIN}${NC} | 到期: ${expire_date}"
   else
-    echo -e "当前状态: ${YELLOW}未绑定域名（当前为自签证书 + HTTP 订阅）${NC}"
+    echo -e "主力直连真证书 : ${YELLOW}未绑定域名（当前为自签证书 + HTTP 订阅）${NC}"
   fi
-  echo "1. 一键绑定 Cloudflare 子域名并签发 Let's Encrypt 真证书（自动升级 HTTPS 订阅）"
-  echo "2. 解绑域名，恢复无域名自签模式"
+  if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
+    echo -e "CDN 复活甲兜底 : ${GREEN}已开启${NC} | 域名: ${GREEN}${CDN_DOMAIN}${NC} | 端口: ${CDN_PORT} | 路径: ${CDN_WS_PATH}"
+  else
+    echo -e "CDN 复活甲兜底 : ${YELLOW}未开启${NC}（直连被阻断时的应急救命通道，平时不参与测速）"
+  fi
+  echo "1. 一键绑定 Cloudflare 灰云子域名并签发真证书（主力直连 + HTTPS 订阅）"
+  echo "2. 解绑主力域名，恢复无域名自签模式"
   echo "3. 查看当前证书到期时间与 acme.sh 自动续签任务"
+  echo "4. 开启 / 配置 Cloudflare CDN 复活甲兜底节点（需另建橙云子域名）"
+  echo "5. 关闭 Cloudflare CDN 复活甲兜底节点"
   echo "0. 返回"
-  read -e -r -p "请选择 [0-3]: " dc
+  read -e -r -p "请选择 [0-5]: " dc
   case "${dc}" in
     1)
       local domain cf_token
@@ -1739,10 +1972,22 @@ do_domain_tls() {
       if [[ -s "${TLS_CERT_FILE}" ]]; then
         openssl x509 -subject -issuer -dates -noout -in "${TLS_CERT_FILE}" || true
       else
-        warn "当前未安装域名真证书"
+        warn "当前未安装主力域名真证书"
+      fi
+      if [[ -s "${CDN_CERT_FILE}" ]]; then
+        echo "--- CDN 兜底证书 ---"
+        openssl x509 -subject -issuer -dates -noout -in "${CDN_CERT_FILE}" || true
       fi
       echo "--- 定时自动续签任务 ---"
       crontab -l 2>/dev/null | grep -i acme || echo "未检测到 cron 任务"
+      ;;
+    4) do_cdn_setup ;;
+    5)
+      CDN_ENABLE="0"
+      save_env
+      render_configs
+      reload_sing_box
+      info "已关闭 Cloudflare CDN 复活甲兜底节点（请刷新客户端订阅同步）"
       ;;
     *) ;;
   esac
@@ -1875,7 +2120,7 @@ show_menu() {
     echo "8. 一键拉取最新脚本并更新（GitHub 无损同步）"
     echo "9. 更新官方 sing-box 内核"
     echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
-    echo "11. 绑定域名与真 TLS 证书（Cloudflare 自动签发/续签 + HTTPS 订阅）"
+    echo "11. 绑定域名 / 真 TLS 证书 / Cloudflare CDN 复活甲兜底"
     echo "12. 流量配额与手动校准（10TB 剩余显示 / 自定义月配额 / 重置日）"
     echo "13. 查看运行状态与日志 / 重启服务"
     echo "14. 彻底卸载"
@@ -1938,6 +2183,10 @@ case "${1:-}" in
     ;;
   --bind-domain)
     do_domain_tls
+    exit 0
+    ;;
+  --cdn)
+    do_cdn_setup
     exit 0
     ;;
   --traffic)

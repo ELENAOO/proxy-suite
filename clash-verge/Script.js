@@ -1,4 +1,4 @@
-// Clash Verge Rev 全局扩展分流脚本（适配自建单机极简 5 分组含 AI 防跳 IP + 机场完整分组）
+// Clash Verge Rev 全局扩展分流脚本（节点用途解耦：日常自动测速 / AI 稳定防跳IP / 影音极速大带宽 + 大文件防偷跑直连 + CDN 复活甲智能隔离）
 function main(config, profileName) {
   if (!config.proxies || config.proxies.length === 0) return config;
 
@@ -13,45 +13,65 @@ function main(config, profileName) {
   const allProxies = validProxies.map((p) => p.name);
   if (allProxies.length === 0) return config;
 
-  // 识别单地区纯自建节点订阅（SG/US/JP/HK 自建单机触发极简 4 分组；多地区混用则自动展开地区分组）
-  const hasSG = allProxies.some((n) => /新加坡|狮城|\bSG\b|Singapore/i.test(n));
-  const hasUS = allProxies.some((n) => /美国|\bUS\b|United States/i.test(n));
-  const isMultiRegion = hasSG && hasUS;
+  // CDN 复活甲兜底节点隔离：平时绝不参与日常自动测速与影音竞速，仅保留在手动列表与防跳IP末尾兜底
+  const cdnRegex = /CDN|复活/i;
+  const cdnProxies = allProxies.filter((n) => cdnRegex.test(n));
+  const nonCdnProxies = allProxies.filter((n) => !cdnRegex.test(n));
+  const primaryProxies = nonCdnProxies.length > 0 ? nonCdnProxies : allProxies;
+
+  // 识别单地区纯自建节点订阅 vs 多地区/机场订阅（命中 >=2 个不同地区自动展开完整地区分组）
+  const regionTests = [
+    /新加坡|狮城|\bSG\b|Singapore/i,
+    /美国|\bUS\b|United States/i,
+    /日本|\bJP\b|Japan/i,
+    /香港|\bHK\b|Hong Kong/i,
+    /台湾|\bTW\b|Taiwan/i,
+  ];
+  const matchedRegionCount = regionTests.filter((re) => primaryProxies.some((n) => re.test(n))).length;
+  const isMultiRegion = matchedRegionCount >= 2;
   const isOracleOnly =
     !isMultiRegion &&
     allProxies.every(
       (name) =>
         name.includes("甲骨文") ||
         name.includes("instance-") ||
-        /^(SG|US|JP|HK)-(Reality|Hy2|TUIC|AnyTLS)/i.test(name)
+        /^(SG|US|JP|HK|TW)-(Reality|Hy2|TUIC|AnyTLS|CDN)/i.test(name)
     );
 
-  // 按地区精确归类（避免“新西兰”误匹配进新加坡）
-  const filterByRegex = (regex) => {
-    const matched = allProxies.filter((name) => regex.test(name));
+  // 按地区精确归类（避免“新西兰”误匹配进新加坡，且排除 CDN 兜底节点干扰日常测速）
+  const filterByRegex = (regex, pool = primaryProxies) => {
+    const matched = pool.filter((name) => regex.test(name));
     return matched.length > 0 ? matched : ["DIRECT"];
   };
 
   const hkProxies = filterByRegex(/香港|\bHK\b|Hong Kong/i);
   const twProxies = filterByRegex(/台湾|\bTW\b|Taiwan/i);
   const jpProxies = filterByRegex(/日本|\bJP\b|Japan/i);
-  const sgProxies = isOracleOnly ? allProxies : filterByRegex(/新加坡|狮城|\bSG\b|Singapore/i);
+  const sgProxies = isOracleOnly ? primaryProxies : filterByRegex(/新加坡|狮城|\bSG\b|Singapore/i);
   const usProxies = filterByRegex(/美国|\bUS\b|United States/i);
-  const aiProxies = isOracleOnly
-    ? allProxies
+  const aiPool = isOracleOnly
+    ? primaryProxies
     : filterByRegex(
         /新加坡|狮城|\bSG\b|Singapore|日本|\bJP\b|Japan|美国|\bUS\b|United States|台湾|\bTW\b|Taiwan/i
       );
-  // AI 稳定节点顺序：优先 IPv4 节点（避免 IPv4/IPv6 混跳触发 ChatGPT / Claude 风控），IPv6 作为兜底
+
+  // 节点用途解耦：
+  // 1) AI 稳定序列：优先主力 IPv4（避免 IPv4/IPv6 混跳触发 ChatGPT / Claude 风控）-> IPv6 -> 末尾 CDN 复活兜底
   const aiStableOrder = [
-    ...aiProxies.filter((n) => !/IPv6/i.test(n)),
-    ...aiProxies.filter((n) => /IPv6/i.test(n)),
+    ...aiPool.filter((n) => !/IPv6/i.test(n)),
+    ...aiPool.filter((n) => /IPv6/i.test(n)),
+    ...(isOracleOnly ? cdnProxies : []),
   ];
+
+  // 2) 影音极速序列：优先大带宽抗丢包的 Hysteria2 / TUIC 节点（若当前订阅无此类节点则自动回退到全部主力节点）
+  const highBwMedia = primaryProxies.filter((n) => /Hy2|Hysteria|TUIC/i.test(n));
+  const mediaSpeedProxies = highBwMedia.length > 0 ? highBwMedia : primaryProxies;
+  const mediaFallbackTail = primaryProxies.filter((n) => !mediaSpeedProxies.includes(n));
 
   // 2. 构建策略组
   let proxyGroups;
   if (isOracleOnly) {
-    // 自建主力极简 5 分组（含 AI 专用粘性防跳 IP 故障转移组）
+    // 自建主力用途解耦分组（日常网页 / AI 稳定防跳IP / 影音极速大带宽互不干扰）
     proxyGroups = [
       {
         name: "🚀 节点选择",
@@ -64,6 +84,11 @@ function main(config, profileName) {
         proxies: ["🛡️ 稳定防跳IP", "⚡ 自动测速", ...aiStableOrder],
       },
       {
+        name: "📺 影音流媒体",
+        type: "select",
+        proxies: ["🎬 极速流媒体", "🚀 节点选择", "⚡ 自动测速", ...mediaSpeedProxies, ...mediaFallbackTail],
+      },
+      {
         name: "🛡️ 稳定防跳IP",
         type: "fallback",
         url: "http://www.gstatic.com/generate_204",
@@ -72,13 +97,22 @@ function main(config, profileName) {
         proxies: aiStableOrder,
       },
       {
+        name: "🎬 极速流媒体",
+        type: "url-test",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 120,
+        tolerance: 40,
+        lazy: false,
+        proxies: mediaSpeedProxies,
+      },
+      {
         name: "⚡ 自动测速",
         type: "url-test",
         url: "http://www.gstatic.com/generate_204",
         interval: 120,
         tolerance: 30,
         lazy: false,
-        proxies: allProxies,
+        proxies: primaryProxies,
       },
       {
         name: "🎯 全球直连",
@@ -109,17 +143,10 @@ function main(config, profileName) {
         proxies: ["🛡️ 稳定防跳IP", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇯🇵 日本节点", ...aiStableOrder],
       },
       {
-        name: "🛡️ 稳定防跳IP",
-        type: "fallback",
-        url: "http://www.gstatic.com/generate_204",
-        interval: 120,
-        lazy: false,
-        proxies: aiStableOrder,
-      },
-      {
-        name: "📺 流媒体",
+        name: "📺 影音流媒体",
         type: "select",
         proxies: [
+          "🎬 极速流媒体",
           "🚀 节点选择",
           "🇭🇰 香港节点",
           "🇹🇼 台湾节点",
@@ -129,13 +156,30 @@ function main(config, profileName) {
         ],
       },
       {
+        name: "🛡️ 稳定防跳IP",
+        type: "fallback",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 120,
+        lazy: false,
+        proxies: aiStableOrder,
+      },
+      {
+        name: "🎬 极速流媒体",
+        type: "url-test",
+        url: "http://www.gstatic.com/generate_204",
+        interval: 120,
+        tolerance: 40,
+        lazy: false,
+        proxies: mediaSpeedProxies,
+      },
+      {
         name: "⚡ 自动测速",
         type: "url-test",
         url: "http://www.gstatic.com/generate_204",
         interval: 120,
         tolerance: 30,
         lazy: false,
-        proxies: allProxies,
+        proxies: primaryProxies,
       },
       {
         name: "🇭🇰 香港节点",
@@ -178,22 +222,6 @@ function main(config, profileName) {
         proxies: ["DIRECT", "🚀 节点选择"],
       },
     ];
-
-    // 可选：当切换到第三方机场订阅时，可取消下方注释并将路径替换为本机自建节点订阅文件
-    // if (!config["proxy-providers"]) config["proxy-providers"] = {};
-    // config["proxy-providers"]["oracle_vps"] = {
-    //   type: "file",
-    //   path: "./profiles/<替换为本机自建订阅文件名>.yaml",
-    //   "health-check": {
-    //     enable: true,
-    //     url: "http://www.gstatic.com/generate_204",
-    //     interval: 300,
-    //   },
-    // };
-    // proxyGroups[0].use = ["oracle_vps"];
-    // proxyGroups[1].use = ["oracle_vps"];
-    // proxyGroups[3].use = ["oracle_vps"];
-    // proxyGroups[5].use = ["oracle_vps"];
   }
 
   config["proxy-groups"] = proxyGroups;
@@ -263,16 +291,51 @@ function main(config, profileName) {
     }
   }
 
-  const mediaTarget = isOracleOnly ? "🚀 节点选择" : "📺 流媒体";
+  // 大文件下载防偷跑直连（Apple 系统更新/App Store、Windows Update、Steam 游戏本体下载 CDN 均直连满速，Steam 商店社区仍走代理）
+  const bulkDownloadDirectRules = [
+    "DOMAIN-SUFFIX,updates.cdn-apple.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,updates-http.cdn-apple.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,appldnld.apple.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,swcdn.apple.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,swdist.apple.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,mzstatic.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,aaplimg.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,windowsupdate.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,update.microsoft.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,download.microsoft.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,delivery.mp.microsoft.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,tlu.dl.delivery.mp.microsoft.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,steamcontent.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,steamserver.net,🎯 全球直连",
+    "DOMAIN-SUFFIX,dl.steam.clngaa.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,st.dl.bscstorage.net,🎯 全球直连",
+    "DOMAIN-SUFFIX,st.dl.eccdnx.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,st.dl.pinyuncloud.com,🎯 全球直连",
+    "DOMAIN-SUFFIX,xz.pphimalayanrt.com,🎯 全球直连",
+  ];
+
+  // 额外影音流媒体域名补充（与 youtube / netflix 规则集共同归入「📺 影音流媒体」）
+  const extraMediaRules = [
+    "DOMAIN-SUFFIX,disneyplus.com,📺 影音流媒体",
+    "DOMAIN-SUFFIX,bamgrid.com,📺 影音流媒体",
+    "DOMAIN-SUFFIX,dssott.com,📺 影音流媒体",
+    "DOMAIN-SUFFIX,twitch.tv,📺 影音流媒体",
+    "DOMAIN-SUFFIX,ttvnw.net,📺 影音流媒体",
+    "DOMAIN-SUFFIX,spotify.com,📺 影音流媒体",
+    "DOMAIN-SUFFIX,scdn.co,📺 影音流媒体",
+  ];
+
   config["rules"] = [
     ...vpsDirectRules,
     "RULE-SET,private,🎯 全球直连",
     "RULE-SET,lancidr,🎯 全球直连,no-resolve",
     "RULE-SET,reject,REJECT",
+    ...bulkDownloadDirectRules,
     "AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,youtube)),REJECT",
     "RULE-SET,ai,🤖 AI 专用",
-    `RULE-SET,youtube,${mediaTarget}`,
-    `RULE-SET,netflix,${mediaTarget}`,
+    "RULE-SET,youtube,📺 影音流媒体",
+    "RULE-SET,netflix,📺 影音流媒体",
+    ...extraMediaRules,
     "RULE-SET,direct,🎯 全球直连",
     "RULE-SET,cncidr,🎯 全球直连,no-resolve",
     "GEOIP,CN,🎯 全球直连,no-resolve",

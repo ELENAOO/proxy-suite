@@ -11,18 +11,20 @@
 
 ---
 
-## 2. 已完成事项（截至 2026-12-05）
-1. **VPS 端重构与 v2.7.2 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
-   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征、`tfo: false` + `min-idle-session: 0` 防 EOF），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6。
+## 2. 已完成事项（截至 2026-12-06）
+1. **VPS 端重构与 v2.8.0 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+   - 官方 `SagerNet/sing-box`（1.13/1.14 兼容，含 `route.default_domain_resolver` 与原子配置校验替换）单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` + `TUIC v5` + `AnyTLS` 官方 `stop=8` 随机填充抗特征、`tfo: false` + `min-idle-session: 0` 防 EOF），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6，并新增**可选 Cloudflare CDN 复活甲兜底节点**（菜单 `11 → 4` / `sb --cdn`，VLESS+WS+TLS 过 CF 橙云 `2053/2083/8443` 等端口，支持复用 `CF_Token` 自动签独立真证书）。
+   - **老牌机场级自适应聚合订阅**：`vps-sub` 双栈防卡死 HTTPS 服务全面支持 `GET`/`HEAD`、`User-Agent` 智能客户端识别（含 `?target=` 覆写与旧 `/clash.yaml`、`/sub.txt` 兼容）、`Content-Disposition` 自动命名（菜单 `4 → 4` 可自定义）、`Cache-Control: no-store`、`Profile-Update-Interval: 24` 自动定时刷新与 `Subscription-Userinfo` 实时流量进度条。
    - **实时月流量统计与手动校准（菜单 `12` / `sb --traffic`）**：集成轻量 `vnstat` 跨重启按月/自定义重置日统计出站流量（默认 `10240 GB` / 每月 `1` 号），支持手动校准云商后台真实已用 GB（下周期自动归零），并通过 `Subscription-Userinfo` 响应头在 Clash Verge Rev、Shadowrocket 与 `sb` 顶部四端同步原生显示剩余流量进度条。
-   - **一键绑定域名与真 TLS 证书（菜单 `11` / `sb --bind-domain`）**：通过 `acme.sh` + Cloudflare DNS-01 自动签发与 60 天静默续签 Let's Encrypt ECC-256 证书，彻底消除 `skip-cert-verify` 自签特征，且 `vps-sub` 采用 IPv4/IPv6 双栈子线程 8 秒超时防卡死原生 HTTPS 订阅（域名仅需添加单条灰云 `A` 记录，避免被宽带 IPv6 阻断）。
+   - **一键绑定域名与真 TLS 证书（菜单 `11` / `sb --bind-domain`）**：通过 `acme.sh` + Cloudflare DNS-01 自动签发与 60 天静默续签 Let's Encrypt ECC-256 证书，彻底消除 `skip-cert-verify` 自签特征（主力直连域名仅需添加单条灰云 `A` 记录，避免被宽带 IPv6 阻断）。
    - **安全与隐私加固**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号）与 `ip_is_private`（防内网/云元数据探测）；服务端 DNS 升级为原生加密 DoH（`1.1.1.1` / `8.8.8.8`）；低扎堆 Reality SNI 自动优选（排除 `www.apple.com` 扎堆池，当前新加坡实测已优选 `addons.mozilla.org`）；新增 **菜单 `10` / `sb --harden`** 一键部署 `fail2ban` + 无人值守安全补丁 + `journald` 100MB 日志封顶 + systemd OOM/内存看门狗。
    - **一键智能全自动调优（菜单 `5` / `sb --auto-tune`）** + **菜单 `8` / `sb --self-update`** 通过 `commits/main.atom` 实时拉取最新 SHA 穿透 GitHub Raw 缓存；服务端 `config.json` 未变时自动跳过重载。
-   - **客户端全端升级**：
-     - Clash Verge Rev **极简 5 分组**新增 `🛡️ 稳定防跳IP`（`fallback`）保护 `🤖 AI 专用` 防风控；
-     - `Script.js` 自动从当前订阅提取自建 VPS 的服务器 IPv4/IPv6 加入直连规则（零硬编码敏感 IP，彻底杜绝重启 `sing-box` 时 FinalShell SSH 断连）；
+   - **客户端全端升级（节点用途解耦 + 大文件防偷跑直连 + CDN 隔离）**：
+     - Clash Verge Rev `Script.js` 实现 **用途解耦分组**：`🚀 节点选择`（默认 `⚡ 自动测速`，自动隔离 CDN 复活甲）、`🤖 AI 专用`（默认 `🛡️ 稳定防跳IP` 优先主力 IPv4，末尾 CDN 兜底）、`📺 影音流媒体`（默认 `🎬 极速流媒体` 优先 `Hy2`/`TUIC` 大带宽，覆盖 YouTube/Netflix/Disney+/Twitch/Spotify）；
+     - 新增 **大文件防偷跑直连**（Apple 系统更新/App Store、Windows Update、Steam 游戏本体下载 CDN 均直连满速，Steam 商店社区仍走代理）；
+     - `Script.js` 自动从当前订阅提取自建 VPS 的服务器 IPv4/IPv6 加入直连规则（零硬编码敏感 IP，彻底杜绝重启 `sing-box` 时 FinalShell SSH 断连），并支持命中 `>= 2` 个地区自动展开完整地区分组；
      - `Merge.yaml` 补齐 `unified-delay: true`、`find-process-mode: strict`、`store-fake-ip: true`，`Script.js` 自动节点级注入 `client-fingerprint: chrome`（兼容 Mihomo v1.19+）并精准拦截 YouTube UDP 443 QUIC 抢跑；
-     - iPhone `shadowrocket/MyRule.conf` 同步新增 `🛡️ 稳定防跳IP` 分组，支持通过 GitHub Raw / jsDelivr 远程链接在小火箭中一键拉取更新。
+     - iPhone `shadowrocket/MyRule.conf` 同步实现用途解耦（`🛡️ 稳定防跳IP` + `🎬 极速流媒体` + `⚡ 自动测速` 隔离 CDN 兜底），补齐 Netflix/Disney+/Twitch 走 `📺 影音流媒体`，维持 `FINAL,DIRECT` 底线并支持远程一键拉取更新。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。
