@@ -97,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   - **推荐（GitHub Raw 直链）**：`https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/shadowrocket/MyRule.conf`
   - **备用（jsDelivr 加速直链）**：`https://cdn.jsdelivr.net/gh/ELENAOO/proxy-suite@main/shadowrocket/MyRule.conf`
   - **策略设计**：采用 **「仅白名单海外软件走代理 + `FINAL,DIRECT`」**，确保银行 App、炒股软件、微信、系统更新及所有国内软件 **100% 强制直连**；同步实现 **节点用途解耦**：`🤖 AI 专用` 绑定 `🛡️ 稳定防跳IP`（锁定 IPv4 排除 IPv6/CDN 防风控），`📺 影音流媒体` 绑定 `🎬 极速流媒体`（优先 `Hy2`/`TUIC` 大带宽），`⚡ 自动测速` 自动排除 CDN 复活甲兜底节点。
-  - 已内置代理覆盖：AI（OpenAI/ChatGPT、Claude/Anthropic、Gemini/AI Studio、Grok、Perplexity、Poe、Cursor）、X/Twitter、Telegram、Instagram、WhatsApp、影音流媒体（YouTube、Netflix、Disney+、Twitch）、Google & Gmail、GitHub。
+  - 已内置代理覆盖：AI（OpenAI/ChatGPT、Claude/Anthropic、Gemini/AI Studio、Meta Muse AI、Grok、Perplexity、Poe、Cursor）、X/Twitter、Telegram、Instagram、WhatsApp、影音流媒体（YouTube、Netflix、Disney+、Twitch）、Google & Gmail、GitHub。
   - 推荐设置：首页「全局路由」选 **「配置」**、延迟测试方法 `CONNECT`、开启 `UDP 转发`、关闭 `按需求连接`。
 
 ---
