@@ -62,7 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 - **域名真证书 / Cloudflare CDN 复活甲 / 证书续签告警推送（菜单 `11` / `sb --bind-domain` / `sb --cert-notify`）**：
   - 基于轻量 `acme.sh` + Cloudflare DNS-01（无需开放 80 端口，输入 Token 隐藏回显），自动签发 Let's Encrypt ECC-256 真证书并每 60 天静默续签；
   - 支持一键开启独立橙云子域名的 **Cloudflare CDN 复活甲兜底节点**（自动复用已存 `CF_Token` 签发独立真证书，开启时明确提醒在云商安全列表放行入站 TCP 端口）；
-  - **内置证书续签巡检与多端告警推送（菜单 `11 → 6`）**：每日零常驻 cron 静默巡检证书剩余有效期，一旦自动续签失败（剩余 ≤ 25 天且抢救仍失败）立刻通过 **Telegram Bot / iPhone Bark / 企业微信群机器人** 发送告警，**消息头自动携带你自定义的机器名称（如 `[新加坡甲骨文]`）**，方便多机区分，且支持一键发送测试消息。
+  - **内置四合一静默巡检与多端告警推送（菜单 `11 → 6`）**：每日零常驻 cron 静默巡检 **证书续签失败、月出站流量超 80%/90% 防偷跑、节点掉线自动拉起自愈、公网 IP 变动**，异常时通过 **Telegram Bot / iPhone Bark / 企业微信群机器人** 第一时间告警，**消息头自动携带自定义机器名称（如 `[新加坡甲骨文]`）**，平时正常零打扰。
 - **实时月流量配额与手动校准（菜单 `12` / `sb --traffic`）**：基于 `vnstat` 按月统计出站流量（默认 `10240 GB` / 每月 `1` 号），支持手动校准云商后台真实已用 GB（换周期自动归零），并通过标准 `Subscription-Userinfo` 响应头在 Clash Verge Rev、小火箭与 `sb` 顶部同步显示进度条。
 - **老牌机场级自适应聚合订阅**：原生双栈防卡死 HTTPS 订阅（`GET`/`HEAD` + 禁缓存），**1 个通用链接按 `User-Agent` 自动识别客户端**（保留 `/clash.yaml` 与 `/sub.txt` 兼容），自动下发 `Content-Disposition` 友好命名（菜单 `4 → 4` 自定义）、`Profile-Update-Interval: 24` 自动刷新与实时流量进度条。
 - **零缓存自更新与公网 IP 变化检测（菜单 `8` / `sb --self-update`）**：穿透 GitHub Raw CDN 缓存实时拉取最新版，升级与体检时自动检测公网 IPv4/IPv6 是否变动。

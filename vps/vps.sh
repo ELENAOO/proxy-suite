@@ -7,7 +7,7 @@
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.10.1"
+SCRIPT_VERSION="v2.10.2"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -2211,10 +2211,64 @@ do_cert_watchdog() {
   local now_ts
   now_ts="$(date +%s)"
 
+  # 1. 节点核心服务存活自检与自动拉起抢救
+  if ! systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    sleep 2
+    if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      send_notify "⚠️ 节点服务曾异常停止（已自动拉起）" "服务: ${SERVICE_NAME}
+检测到节点核心一度停止，巡检已自动重启恢复正常。如频繁出现请登录检查 journalctl -u ${SERVICE_NAME}。" || true
+    else
+      send_notify "🚨 节点服务掉线且自动拉起失败" "服务: ${SERVICE_NAME}
+巡检尝试自动重启未成功，请尽快登录该 VPS 检查 journalctl -u ${SERVICE_NAME} -n 30！" || true
+    fi
+  fi
+
+  # 2. 月出站流量 80% / 90% 防偷跑预警（同一账期每档仅告警一次，换周期自动归零）
+  if [[ -f "${SUB_PY}" ]]; then
+    local tf_json tf_used tf_limit tf_remain tf_pct tf_cycle tf_warned_cycle tf_warned_tier tf_tier
+    tf_json="$(python3 "${SUB_PY}" --stats 2>/dev/null || true)"
+    if [[ -n "${tf_json}" ]]; then
+      tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
+      tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
+      tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
+      tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
+      tf_cycle="$(echo "${tf_json}" | jq -r '.cycle_id // ""' 2>/dev/null || true)"
+      tf_tier="$(python3 -c "p=float('${tf_pct:-0}'); print(90 if p>=90 else (80 if p>=80 else 0))" 2>/dev/null || echo 0)"
+      if (( tf_tier > 0 )) && [[ -n "${tf_cycle}" ]]; then
+        tf_warned_cycle="$(echo "${state_json}" | jq -r '.tf_warned_cycle // ""' 2>/dev/null || true)"
+        tf_warned_tier="$(echo "${state_json}" | jq -r '.tf_warned_tier // 0' 2>/dev/null || echo 0)"
+        [[ "${tf_warned_cycle}" == "${tf_cycle}" ]] || tf_warned_tier=0
+        if (( tf_tier > tf_warned_tier )); then
+          if send_notify "🚨 月流量超 ${tf_tier}% 防偷跑预警" "本周期起始: ${tf_cycle}
+当前出站已用: ${tf_used} GB / ${tf_limit} GB (${tf_pct}%)
+剩余配额: ${tf_remain} GB
+请检查是否有设备软件异常偷跑流量，防止超出免费配额产生账单！"; then
+            state_json="$(echo "${state_json}" | jq --arg c "${tf_cycle}" --argjson t "${tf_tier}" '.tf_warned_cycle=$c | .tf_warned_tier=$t' 2>/dev/null || echo "${state_json}")"
+          fi
+        fi
+      fi
+    fi
+  fi
+
+  # 3. 公网 IPv4 变动静默检测（同一天内防重复轰炸）
+  local cur_v4 last_ip_alert
+  cur_v4="$(detect_ipv4)"
+  if [[ -n "${cur_v4}" && -n "${SERVER_IP:-}" && "${cur_v4}" != "${SERVER_IP}" ]]; then
+    last_ip_alert="$(echo "${state_json}" | jq -r '.ip_last_alert // 0' 2>/dev/null || echo 0)"
+    if (( now_ts - last_ip_alert >= 82800 )); then
+      if send_notify "⚠️ 公网 IPv4 发生变动提醒" "原记录 IP: ${SERVER_IP}
+当前新 IP: ${cur_v4}
+请尽快登录该 VPS 执行 sb -> 8 自动同步节点地址，并在 Cloudflare 更新域名 A 记录！"; then
+        state_json="$(echo "${state_json}" | jq --argjson v "${now_ts}" '.ip_last_alert=$v' 2>/dev/null || echo "${state_json}")"
+      fi
+    fi
+  fi
+
+  # 4. 主力与 CDN TLS 证书自动续签巡检
   local targets=()
   [[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" ]] && targets+=("main|${TLS_DOMAIN}|${TLS_CERT_FILE}")
   [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" && -s "${CDN_CERT_FILE}" ]] && targets+=("cdn|${CDN_DOMAIN}|${CDN_CERT_FILE}")
-  (( ${#targets[@]} > 0 )) || return 0
 
   local item tag dom cfile end_str end_ts days_left serial prev_serial last_alert alert_gap
   for item in "${targets[@]}"; do
@@ -2272,7 +2326,7 @@ do_cert_notify_manage() {
   load_env || return 1
   while true; do
     echo ""
-    echo -e "${CYAN}--- 证书续签告警推送通知（零常驻 cron 每日巡检，消息自带机器标识）---${NC}"
+    echo -e "${CYAN}--- 运维巡检告警推送（证书续签 / 80%流量防偷跑 / 服务掉线自愈 / IP变动，自带机器标识）---${NC}"
     if [[ "${NOTIFY_ENABLE:-0}" == "1" ]]; then
       echo -e "当前状态 : ${GREEN}已开启${NC} | 通道: ${GREEN}${NOTIFY_TYPE}${NC} | 机器标识: ${GREEN}${NOTIFY_NODE_LABEL}${NC}"
       echo -e "提醒策略 : $( [[ "${NOTIFY_ON_SUCCESS:-0}" == "1" ]] && echo "续签失败告警 + 续签成功报平安" || echo "仅续签失败时告警（平时静默零打扰）" )"
@@ -2306,8 +2360,8 @@ do_cert_notify_manage() {
         save_env
         ensure_cert_watchdog_cron
         info "正在发送测试消息到 Telegram..."
-        if send_notify "✅ 证书巡检通知配置成功" "域名: ${TLS_DOMAIN:-尚未绑定}
-后续每日 04:17 自动静默巡检，一旦证书自动续签失败将第一时间推送告警。"; then
+        if send_notify "✅ 运维巡检告警配置成功" "域名: ${TLS_DOMAIN:-尚未绑定}
+后续每日 04:17 自动静默巡检：证书续签失败、80%/90% 流量防偷跑、节点掉线自愈与公网 IP 变动均将第一时间推送告警。"; then
           info "测试消息发送成功！请查看你的 Telegram，确认能看到「[${NOTIFY_NODE_LABEL}]」标识。"
         else
           err "测试消息发送失败！请检查 Bot Token、Chat ID 是否正确，以及是否已先给机器人点过 Start。"
