@@ -7,7 +7,7 @@
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.10.0"
+SCRIPT_VERSION="v2.10.1"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -491,7 +491,7 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import base64, calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
 
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
@@ -685,16 +685,26 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
             if send_body:
                 self.wfile.write(body)
             return
-        with open(target, "rb") as f:
-            data = f.read()
         env = read_env_map()
         prefix = (env.get("NODE_PREFIX", "SG") or "SG").strip().upper()
         flag = "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in prefix) if (len(prefix) == 2 and prefix.isalpha()) else "🌐"
         provider = (env.get("PROVIDER_NAME", "") or "VPS").strip()
         sub_name = (env.get("SUB_NAME", "") or f"{flag} {provider}").strip()
-        safe_ascii = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_.")) else "_" for ch in sub_name).strip("_") or f"{prefix}-{provider}"
-        ext = ".yaml" if is_yaml else ".txt"
-        disp = f'attachment; filename="{safe_ascii}{ext}"; filename*=UTF-8\'\'{urllib.parse.quote(sub_name)}'
+        if not is_yaml:
+            links_path = os.path.join(BASE, "links.txt")
+            if os.path.isfile(links_path):
+                with open(links_path, "r", encoding="utf-8", errors="ignore") as f:
+                    raw_links = f.read().strip()
+                payload = f"REMARKS={sub_name}\n{raw_links}\n"
+                data = base64.b64encode(payload.encode("utf-8"))
+            else:
+                with open(target, "rb") as f:
+                    data = f.read()
+        else:
+            with open(target, "rb") as f:
+                data = f.read()
+        disp = f"attachment;filename*=UTF-8''{urllib.parse.quote(sub_name)}"
+        title_b64 = base64.b64encode(sub_name.encode("utf-8")).decode("ascii")
         stats = get_traffic_stats(use_cache=True)
         userinfo = f"upload=0; download={stats['used_bytes']}; total={stats['total_bytes']}; expire={stats['next_reset_ts']}"
         self.send_response(200)
@@ -702,6 +712,7 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
         self.send_header("Content-Disposition", disp)
+        self.send_header("Profile-Title", f"base64:{title_b64}")
         self.send_header("Profile-Update-Interval", "24")
         self.send_header("Subscription-Userinfo", userinfo)
         self.end_headers()
