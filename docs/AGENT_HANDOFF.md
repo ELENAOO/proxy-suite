@@ -12,13 +12,13 @@
 ---
 
 ## 2. 已完成事项（截至 2026-12-06）
-1. **VPS 端重构与 v2.9.0 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
-   - 官方 `SagerNet/sing-box` 单核常开 **4 协议**（`VLESS-Reality` + `Hysteria2` 默认自适应 BBR 兼容千兆家宽/校园网/5G + `TUIC v5` + `AnyTLS` 官方 `stop=8` 填充抗特征），4 主力节点锁定 IPv4 + 真域名严验签、2 IPv6 专线独立走 IPv6，并支持**可选 Cloudflare CDN 复活甲兜底节点**（菜单 `11 → 4` / `sb --cdn`，独立 `CDN_UUID`，含云商安全列表端口提醒）。
-   - **安全、权限与稳定性全面加固**：修复 `RETURN` trap 退出 Bug、修复 `iptables` 重复插规则与默认 `DROP` 漏放行、修复 `sing-box` 在 DNS `resolve` 前后双层拦截 `ip_is_private`、全量 YAML 字符串加引号防纯数字 `short-id` 炸订阅、新机先安装 `sb` 再启 systemd、更新内核前先校验配置、菜单 `1` 重置二次确认、`/etc/vps-proxy` 收紧 `0700`/`0600`、隐藏 `SUB_TOKEN` 出进程命令行、`vps-sub` 加 systemd 沙盒 + 并发连接上限 + `vnstat` 15 秒缓存并尊重用户手动关闭状态、升级与体检自动检测公网 IP 变动。
-   - **证书续签巡检与多端告警推送（菜单 `11 → 6` / `sb --cert-notify` / `sb --cert-watchdog`）**：每日零常驻 cron 静默巡检主力及 CDN 证书到期日，剩 ≤ 25 天自动抢救失败后推送告警，支持 **Telegram Bot / iPhone Bark / 企业微信群机器人**，消息头固定附带自定义机器备注名（如 `[新加坡甲骨文]`）便于多机区分。
-   - **客户端全端升级（跨网络与校园网专项优化）**：
-     - Clash Verge Rev `Script.js` 实现 **用途解耦 + 校园网禁 UDP 自动回退 TCP**（`📺 影音自动` `fallback` 优先 `🎬 极速流媒体`、UDP 失效自动切 `⚡ 自动测速` TCP）、全部测速换 `https://www.gstatic.com/generate_204` 防认证页劫持、8 规则集改经 `proxy: "🚀 节点选择"` 直拉 GitHub 官方源、彻底消除空地区/非亚洲前缀误入 `DIRECT` 的 Bug、大文件防偷跑直连（Apple/Windows/Steam 下载 CDN），`dns_config.yaml` 收紧仅监听 `127.0.0.1:1053`；
-     - iPhone `shadowrocket/MyRule.conf` 同步升级 HTTPS 测速、校园网 UDP→TCP 回退（`🎬 极速流媒体` 覆盖 `Hy2|Hysteria|TUIC|Reality`）、全规则集切 GitHub 官方源 + 核心域名内置兜底（含 Meta Muse AI）+ `FINAL,DIRECT` 前挂载 Loyalsoldier `gfw.txt`（零国内银行/炒股/微信域名）。
+1. **VPS 端重构与 v2.10.0 完整形态（`vps/vps.sh`，快捷命令已统一为 `sb`）**：
+   - **国旗 Emoji 命名 + 运营商订阅自动命名**：自动按地区码生成国旗 Emoji（如 `🇸🇬 Reality-日常稳定` / `🇺🇸 Reality-日常稳定`），订阅卡片默认自动命名为「国旗 + 运营商」（如 `🇸🇬 Oracle`、`🇺🇸 RackNerd`，菜单 `4 → 4` 可自定义）。
+   - **Hy2 同端口双模式共存**：不增加新端口、不改云防火墙，同时提供 `🇸🇬 Hy2-家宽极速`（Brutal 上行 `80` / 下行 `300 Mbps`，基于用户千兆宽带电脑 517/113M 与手机 764/118M 实测稳妥甜点值）与 `🇸🇬 Hy2-自适应`（BBR，校园网/5G 不丢包），搭配 `Reality` / `TUIC v5` / `AnyTLS` / 双栈 IPv6 / 可选 Cloudflare CDN 复活甲。
+   - **安全、权限与告警全套加固**：双层 `ip_is_private` 私网隔离、`iptables` 去重与卸载清理、YAML 全引号防纯数字 `short-id` 炸订阅、升级内核前先校验配置、`/etc/vps-proxy` 锁 `0700`/`0600`、`vps-sub` 隐藏 Token 命令行并启用 systemd 沙盒 + 并发上限 + 15 秒缓存（尊重手动关闭状态）、公网 IP 变动检测、以及菜单 `11 → 6` 每日零常驻 cron 证书续签告警推送（支持 Telegram Bot / Bark / 企业微信，消息头带自定义机器标识，用户已验证 Telegram 推送成功）。
+   - **客户端全端极致精简（告别套娃，一处手选全局生效，100% 保留直连规则）**：
+     - Clash Verge Rev `Script.js`：自建单机仅展示 1 个主控分组 **`🚀 节点选择`**（节点列表 + 可选 `⚡ 自动测速` 排除家宽极速与 CDN），识别国旗 Emoji，100% 保留国内网站/IP 直连、Apple/Windows/Steam 下载 CDN 直连、广告拦截、YouTube QUIC 防卡顿、VPS 纯 IP 直连、代理直拉 GitHub 官方规则集；`dns_config.yaml` 仅监听 `127.0.0.1:1053`。
+     - iPhone `shadowrocket/MyRule.conf`：彻底清空 `[Proxy Group]` 冗余分组，所有海外规则（含 Meta Muse AI、YouTube/Netflix、GitHub 与 Loyalsoldier `gfw.txt` 被墙清单）统一走 **`PROXY`**（首页单节点直选），保持 **`FINAL,DIRECT`** 保障国内银行/炒股/微信/校园内网 100% 直连。
 2. **第一台 Windows 电脑优化完成**：
    - 备份原配置（`.bak`），修复原 `config.yaml` 中无效的 `tun.stack: mips` → `mixed`。
    - 开启 `tcp-concurrent: true`（`Merge.yaml`）、优化 `dns_config.yaml`（`fake-ip` + 国内 DoH 加速）、确认 Service Mode + TUN (`Meta`) 正常运行且关闭冗余系统代理。

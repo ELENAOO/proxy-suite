@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.9.0 (快捷命令: sb)
-# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR/可选Brutal/跳跃/混淆) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
-# 内置：Cloudflare域名真TLS证书与双栈自适应HTTPS订阅(沙盒隔离/缓存限流/自动命名/HEAD支持) + 证书续签失败多端推送告警(带机器标识) + 实时月流量进度条与手动校准 + 防BT封号与解析前后双层内网隔离 + DoH隐私DNS + 一键智能调优 + 一键系统安全加固 + 零缓存一键自更新
+# VPS 极简节点管理脚本 v2.10.0 (快捷命令: sb)
+# 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR + 家宽极速Brutal同端口双模式) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
+# 内置：国旗Emoji节点与运营商订阅自动命名 + 极简无套娃分组 + Cloudflare域名真TLS证书与沙盒化自适应HTTPS订阅 + 证书续签告警推送(带机器标识) + 实时月流量进度条与手动校准 + 防BT封号与双层内网隔离 + 一键智能调优 + 一键安全加固 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.9.0"
+SCRIPT_VERSION="v2.10.0"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -50,6 +50,46 @@ detect_arch() {
 }
 
 urlencode() { printf '%s' "$1" | jq -sRr @uri; }
+
+country_to_flag() {
+  local cc="${1:-SG}"
+  python3 - "${cc}" <<'PYF' 2>/dev/null || printf '🌐'
+import sys
+cc = (sys.argv[1] or "").strip().upper()
+if len(cc) == 2 and cc.isalpha():
+    print("".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in cc))
+else:
+    print("🌐")
+PYF
+}
+
+detect_provider_name() {
+  local org
+  org="$(curl -4 -fsSL --max-time 5 https://ipinfo.io/org 2>/dev/null | tr -d '\r\n' || true)"
+  case "${org,,}" in
+    *oracle*)       echo "Oracle" ;;
+    *racknerd*)     echo "RackNerd" ;;
+    *cloudcone*)    echo "CloudCone" ;;
+    *it7*|*bandwagon*) echo "Bandwagon" ;;
+    *dmit*)         echo "DMIT" ;;
+    *vultr*|*choopa*) echo "Vultr" ;;
+    *digitalocean*) echo "DigitalOcean" ;;
+    *hetzner*)      echo "Hetzner" ;;
+    *linode*|*akamai*) echo "Linode" ;;
+    *amazon*|*aws*) echo "AWS" ;;
+    *google*)       echo "Google" ;;
+    *microsoft*|*azure*) echo "Azure" ;;
+    *alibaba*|*aliyun*) echo "Alibaba" ;;
+    *tencent*)      echo "Tencent" ;;
+    *cloudflare*)   echo "Cloudflare" ;;
+    *colocrossing*) echo "ColoCrossing" ;;
+    *)
+      local cleaned
+      cleaned="$(echo "${org}" | sed -E 's/^AS[0-9]+[[:space:]]+//' | awk '{print $1}' | tr -cd 'A-Za-z0-9-')"
+      echo "${cleaned:-VPS}"
+      ;;
+  esac
+}
 
 pick_free_port() {
   local p="$1"
@@ -325,6 +365,7 @@ open_firewall() {
 
 ensure_v2_defaults() {
   NODE_PREFIX="${NODE_PREFIX:-SG}"
+  PROVIDER_NAME="${PROVIDER_NAME:-}"
   if [[ -z "${BDP_PROFILE:-}" ]]; then
     if [[ "${NODE_PREFIX^^}" == "US" || "${NODE_PREFIX^^}" == "EU" ]]; then
       BDP_PROFILE="us"
@@ -335,8 +376,9 @@ ensure_v2_defaults() {
   SERVER_IPV6="${SERVER_IPV6:-$(detect_ipv6)}"
   IPV6_NODES_ENABLE="${IPV6_NODES_ENABLE:-1}"
   HY2_CC_MODE="${HY2_CC_MODE:-bbr}"
-  HY2_UP_MBPS="${HY2_UP_MBPS:-50}"
-  HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-200}"
+  HY2_HOME_ENABLE="${HY2_HOME_ENABLE:-1}"
+  HY2_UP_MBPS="${HY2_UP_MBPS:-80}"
+  HY2_DOWN_MBPS="${HY2_DOWN_MBPS:-300}"
   HY2_OBFS_ENABLE="${HY2_OBFS_ENABLE:-0}"
   HY2_OBFS_PASS="${HY2_OBFS_PASS:-$(openssl rand -hex 12)}"
   ANYTLS_PORT="${ANYTLS_PORT:-$(pick_free_port 54443)}"
@@ -382,6 +424,7 @@ save_env() {
 SERVER_IP="${SERVER_IP}"
 SERVER_IPV6="${SERVER_IPV6}"
 NODE_PREFIX="${NODE_PREFIX}"
+PROVIDER_NAME="${PROVIDER_NAME}"
 BDP_PROFILE="${BDP_PROFILE}"
 IPV6_NODES_ENABLE="${IPV6_NODES_ENABLE}"
 UUID="${UUID}"
@@ -393,6 +436,7 @@ SHORT_ID="${SHORT_ID}"
 HY2_PORT="${HY2_PORT}"
 HY2_PASS="${HY2_PASS}"
 HY2_CC_MODE="${HY2_CC_MODE}"
+HY2_HOME_ENABLE="${HY2_HOME_ENABLE}"
 HY2_UP_MBPS="${HY2_UP_MBPS}"
 HY2_DOWN_MBPS="${HY2_DOWN_MBPS}"
 HY2_OBFS_ENABLE="${HY2_OBFS_ENABLE}"
@@ -644,9 +688,11 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         with open(target, "rb") as f:
             data = f.read()
         env = read_env_map()
-        prefix = env.get("NODE_PREFIX", "SG") or "SG"
-        sub_name = (env.get("SUB_NAME", "") or f"{prefix}-VPS").strip()
-        safe_ascii = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_.")) else "_" for ch in sub_name) or "VPS-Sub"
+        prefix = (env.get("NODE_PREFIX", "SG") or "SG").strip().upper()
+        flag = "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in prefix) if (len(prefix) == 2 and prefix.isalpha()) else "🌐"
+        provider = (env.get("PROVIDER_NAME", "") or "VPS").strip()
+        sub_name = (env.get("SUB_NAME", "") or f"{flag} {provider}").strip()
+        safe_ascii = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "-_.")) else "_" for ch in sub_name).strip("_") or f"{prefix}-{provider}"
         ext = ".yaml" if is_yaml else ".txt"
         disp = f'attachment; filename="{safe_ascii}{ext}"; filename*=UTF-8\'\'{urllib.parse.quote(sub_name)}'
         stats = get_traffic_stats(use_cache=True)
@@ -748,10 +794,10 @@ render_configs() {
     sr_any_insecure_q=""
   fi
 
-  # 1. Hysteria2 拥塞控制模式（默认 bbr 自适应，完美适配 1000M 家宽 / 校园网 / 5G 流量切换）与可选 Salamander 混淆
-  local hy2_ignore_bw="true"
-  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
-    hy2_ignore_bw="false"
+  # 1. Hysteria2 拥塞控制模式：同端口双模式协商（不填带宽的「Hy2-自适应」自动走 BBR；带带宽的「Hy2-家宽极速」自动走 Brutal）
+  local hy2_ignore_bw="false"
+  if [[ "${HY2_HOME_ENABLE:-1}" != "1" && "${HY2_CC_MODE:-bbr}" != "brutal" ]]; then
+    hy2_ignore_bw="true"
   fi
   local hy2_obfs_json=""
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
@@ -942,22 +988,24 @@ EOF
   chmod 600 "${tmp_cfg}"
   mv -f "${tmp_cfg}" "${CONFIG_FILE}"
 
-  # 4. 节点命名与参数拼接
-  local p="${NODE_PREFIX}"
-  local n_vless="${p}-Reality-日常稳定"
-  local n_hy2="${p}-Hy2-视频极速"
-  local n_tuic="${p}-TUIC-秒开备用"
-  local n_anytls="${p}-AnyTLS-抗封备用"
-  local n_vless_v6="${p}-Reality-IPv6晚高峰"
-  local n_hy2_v6="${p}-Hy2-IPv6极速"
-  local n_cdn="${p}-CDN-复活备用"
+  # 4. 节点命名与参数拼接（自动按地区代码生成国旗 Emoji，简洁明了）
+  local flag
+  flag="$(country_to_flag "${NODE_PREFIX}")"
+  local n_vless="${flag} Reality-日常稳定"
+  local n_hy2_home="${flag} Hy2-家宽极速"
+  local n_hy2="${flag} Hy2-自适应"
+  local n_tuic="${flag} TUIC-秒开备用"
+  local n_anytls="${flag} AnyTLS-抗封备用"
+  local n_vless_v6="${flag} Reality-IPv6晚高峰"
+  local n_hy2_v6="${flag} Hy2-IPv6极速"
+  local n_cdn="${flag} CDN-复活备用"
   local cdn_client_host="${CDN_EDGE_HOST:-${CDN_DOMAIN}}"
   local cdn_uri_host="${cdn_client_host}"
   if [[ "${cdn_client_host}" == *:* && "${cdn_client_host}" != \[*\] ]]; then
     cdn_uri_host="[${cdn_client_host}]"
   fi
 
-  local mport_q="" obfs_q="" bw_q=""
+  local mport_q="" obfs_q="" bw_q="" home_bw_q=""
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
     mport_q="&mport=${HY2_HOP_START}-${HY2_HOP_END}"
   fi
@@ -967,10 +1015,18 @@ EOF
   if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
     bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
   fi
+  home_bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
 
-  # 5. Shadowrocket 链接与 Base64 订阅（绑定真证书后自动取消 insecure；Hy2 默认自适应 BBR）
+  # 5. Shadowrocket 链接与 Base64 订阅（绑定真证书后自动取消 insecure；支持 Hy2 自适应 BBR + 家宽 Brutal 双节点同端口共存）
   cat > "${LINKS_FILE}" <<EOF
 vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
+EOF
+  if [[ "${HY2_HOME_ENABLE:-1}" == "1" ]]; then
+    cat >> "${LINKS_FILE}" <<EOF
+hysteria2://${HY2_PASS}@${client_host}:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${home_bw_q}${obfs_q}#$(urlencode "${n_hy2_home}")
+EOF
+  fi
+  cat >> "${LINKS_FILE}" <<EOF
 hysteria2://${HY2_PASS}@${client_host}:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2}")
 tuic://${UUID}:${TUIC_PASS}@${client_host}:${TUIC_PORT}?congestion_control=bbr&alpn=h3&sni=${active_sni}&udp_relay_mode=native&reduce_rtt=1${sr_tuic_insecure_q}#$(urlencode "${n_tuic}")
 anytls://${ANYTLS_PASS}@${client_host}:${ANYTLS_PORT}/?sni=${active_sni}${sr_any_insecure_q}#$(urlencode "${n_anytls}")
@@ -992,7 +1048,7 @@ EOF
   base64 -w 0 "${LINKS_FILE}" > "${SUB_FILE}" 2>/dev/null || base64 "${LINKS_FILE}" | tr -d '\n' > "${SUB_FILE}"
   chmod 600 "${LINKS_FILE}" "${SUB_FILE}"
 
-  # 6. Clash Verge Rev / Mihomo YAML（全字段加引号防纯数字 short-id/密码类型误判，DNS 仅绑定本机 127.0.0.1）
+  # 6. Clash Verge Rev / Mihomo YAML（全字段加引号防纯数字 short-id/密码类型误判，DNS 仅绑定本机 127.0.0.1，极简无套娃分组）
   cat > "${CLASH_FILE}" <<EOF
 mixed-port: 7897
 allow-lan: false
@@ -1045,6 +1101,36 @@ proxies:
       public-key: "${PUBLIC_KEY}"
       short-id: "${SHORT_ID}"
     client-fingerprint: chrome
+EOF
+
+  if [[ "${HY2_HOME_ENABLE:-1}" == "1" ]]; then
+    cat >> "${CLASH_FILE}" <<EOF
+
+  - name: "${n_hy2_home}"
+    type: hysteria2
+    server: "${client_host}"
+    port: ${HY2_PORT}
+EOF
+    if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
+      echo "    ports: \"${HY2_HOP_START}-${HY2_HOP_END}\"" >> "${CLASH_FILE}"
+    fi
+    cat >> "${CLASH_FILE}" <<EOF
+    up: "${HY2_UP_MBPS} Mbps"
+    down: "${HY2_DOWN_MBPS} Mbps"
+    password: "${HY2_PASS}"
+EOF
+    if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
+      echo "    obfs: salamander" >> "${CLASH_FILE}"
+      echo "    obfs-password: \"${HY2_OBFS_PASS}\"" >> "${CLASH_FILE}"
+    fi
+    cat >> "${CLASH_FILE}" <<EOF
+    sni: "${active_sni}"
+    skip-cert-verify: ${clash_skip_verify}
+    alpn: [h3]
+EOF
+  fi
+
+  cat >> "${CLASH_FILE}" <<EOF
 
   - name: "${n_hy2}"
     type: hysteria2
@@ -1100,13 +1186,15 @@ EOF
     skip-cert-verify: ${clash_skip_verify}
 EOF
 
-  local primary_names="\"${n_vless}\", \"${n_hy2}\", \"${n_tuic}\", \"${n_anytls}\""
-  local media_names="\"${n_hy2}\", \"${n_tuic}\""
-  local all_names="${primary_names}"
+  local auto_names="\"${n_vless}\", \"${n_hy2}\", \"${n_tuic}\", \"${n_anytls}\""
+  local all_names="\"${n_vless}\""
+  if [[ "${HY2_HOME_ENABLE:-1}" == "1" ]]; then
+    all_names="${all_names}, \"${n_hy2_home}\""
+  fi
+  all_names="${all_names}, \"${n_hy2}\", \"${n_tuic}\", \"${n_anytls}\""
   if [[ "${has_v6}" == "1" ]]; then
-    primary_names="${primary_names}, \"${n_vless_v6}\", \"${n_hy2_v6}\""
-    media_names="\"${n_hy2}\", \"${n_hy2_v6}\", \"${n_tuic}\""
-    all_names="${primary_names}"
+    auto_names="${auto_names}, \"${n_vless_v6}\", \"${n_hy2_v6}\""
+    all_names="${all_names}, \"${n_vless_v6}\", \"${n_hy2_v6}\""
     cat >> "${CLASH_FILE}" <<EOF
 
   - name: "${n_vless_v6}"
@@ -1180,39 +1268,14 @@ EOF
 proxy-groups:
   - name: "🚀 节点选择"
     type: select
-    proxies: ["⚡ 自动测速", "🛡️ 稳定防跳IP", ${all_names}, "DIRECT"]
-  - name: "🤖 AI 专用"
-    type: select
-    proxies: ["🛡️ 稳定防跳IP", "⚡ 自动测速", ${all_names}]
-  - name: "📺 影音流媒体"
-    type: select
-    proxies: ["📺 影音自动", "🎬 极速流媒体", "🚀 节点选择", "⚡ 自动测速", ${media_names}, "${n_vless}"]
-  - name: "📺 影音自动"
-    type: fallback
-    url: "https://www.gstatic.com/generate_204"
-    interval: 120
-    lazy: false
-    proxies: ["🎬 极速流媒体", "⚡ 自动测速"]
-  - name: "🛡️ 稳定防跳IP"
-    type: fallback
-    url: "https://www.gstatic.com/generate_204"
-    interval: 120
-    lazy: false
-    proxies: [${all_names}]
-  - name: "🎬 极速流媒体"
-    type: url-test
-    url: "https://www.gstatic.com/generate_204"
-    interval: 120
-    tolerance: 40
-    lazy: false
-    proxies: [${media_names}]
+    proxies: [${all_names}, "⚡ 自动测速", "DIRECT"]
   - name: "⚡ 自动测速"
     type: url-test
     url: "https://www.gstatic.com/generate_204"
     interval: 120
     tolerance: 30
     lazy: false
-    proxies: [${primary_names}]
+    proxies: [${auto_names}]
 
 rules:
   - IP-CIDR,${SERVER_IP}/32,DIRECT,no-resolve
@@ -1349,7 +1412,10 @@ show_nodes() {
   local sub_auto="${sub_scheme}://${sub_host}:${SUB_PORT}/${SUB_TOKEN}"
   local sub_clash="${sub_auto}/clash.yaml"
   local sub_sr="${sub_auto}/sub.txt"
-  local display_name="${SUB_NAME:-${NODE_PREFIX}-VPS}"
+  local flag
+  flag="$(country_to_flag "${NODE_PREFIX}")"
+  local default_sub_name="${flag} ${PROVIDER_NAME:-VPS}"
+  local display_name="${SUB_NAME:-${default_sub_name}}"
   local sr_qr="sub://$(printf '%s' "${sub_auto}" | base64 -w 0 2>/dev/null || printf '%s' "${sub_auto}" | base64 | tr -d '\n')#$(urlencode "${display_name}")"
 
   echo ""
@@ -1362,22 +1428,21 @@ show_nodes() {
   echo ""
   echo -e "${CYAN}------------------------- 节点与提速参数 -------------------------${NC}"
   echo -e "TLS 域名真证书  : ${tls_status}"
-  echo -e "地区 / BDP 档位 : ${GREEN}${NODE_PREFIX}${NC} / ${GREEN}${BDP_PROFILE}${NC} | IPv4: ${GREEN}${SERVER_IP}${NC}"
+  echo -e "地区 / 运营商   : ${GREEN}${flag} ${NODE_PREFIX} / ${PROVIDER_NAME:-VPS}${NC} | BDP: ${GREEN}${BDP_PROFILE}${NC} | IPv4: ${GREEN}${SERVER_IP}${NC}"
   if [[ "${IPV6_NODES_ENABLE}" == "1" && -n "${SERVER_IPV6}" ]]; then
     echo -e "IPv6 晚高峰通道 : ${GREEN}已开启${NC} (${SERVER_IPV6})"
   else
     echo -e "IPv6 晚高峰通道 : 未启用"
   fi
-  echo -e "1) ${NODE_PREFIX}-Reality-日常稳定 : TCP ${GREEN}${VLESS_PORT}${NC} (SNI: ${REALITY_SNI})"
-  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
-    echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
-  else
-    echo -e "2) ${NODE_PREFIX}-Hy2-视频极速     : UDP ${GREEN}${HY2_PORT}${NC} | 拥塞:${GREEN}自适应 BBR${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END}) | 混淆:${HY2_OBFS_ENABLE}"
+  echo -e "1) ${flag} Reality-日常稳定 : TCP ${GREEN}${VLESS_PORT}${NC} (SNI: ${REALITY_SNI}，校园网/日常主力)"
+  if [[ "${HY2_HOME_ENABLE:-1}" == "1" ]]; then
+    echo -e "2) ${flag} Hy2-家宽极速     : UDP ${GREEN}${HY2_PORT}${NC} | 家宽专享 Brutal ${GREEN}${HY2_UP_MBPS}/${HY2_DOWN_MBPS} Mbps${NC} | 跳跃:${HY2_HOP_ENABLE}(${HY2_HOP_START}-${HY2_HOP_END})"
   fi
-  echo -e "3) ${NODE_PREFIX}-TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
-  echo -e "4) ${NODE_PREFIX}-AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${active_sni})"
+  echo -e "3) ${flag} Hy2-自适应       : UDP ${GREEN}${HY2_PORT}${NC} | 拥塞:${GREEN}自适应 BBR${NC} (校园网/5G 不丢包) | 混淆:${HY2_OBFS_ENABLE}"
+  echo -e "4) ${flag} TUIC-秒开备用    : UDP ${GREEN}${TUIC_PORT}${NC} (BBR / 0-RTT)"
+  echo -e "5) ${flag} AnyTLS-抗封备用  : TCP ${GREEN}${ANYTLS_PORT}${NC} (SNI: ${active_sni})"
   if [[ "${CDN_ENABLE:-0}" == "1" && -n "${CDN_DOMAIN:-}" ]]; then
-    echo -e "5) ${NODE_PREFIX}-CDN-复活备用   : TCP ${GREEN}${CDN_PORT}${NC} (CF 橙云: ${CDN_DOMAIN} | WS 兜底，平时不参与测速)"
+    echo -e "6) ${flag} CDN-复活备用     : TCP ${GREEN}${CDN_PORT}${NC} (CF 橙云: ${CDN_DOMAIN} | WS 兜底，平时不参与测速)"
   else
     echo -e "Cloudflare CDN 复活甲: 未开启（如需防直连失联兜底，可在菜单 11 开启）"
   fi
@@ -1564,8 +1629,11 @@ do_install() {
   [[ -n "${SERVER_IP}" ]] || { err "自动获取公网 IPv4 失败"; exit 1; }
   SERVER_IPV6="$(detect_ipv6)"
 
-  NODE_PREFIX="SG"
+  NODE_PREFIX="$(curl -4 -fsSL --max-time 5 https://ipinfo.io/country 2>/dev/null | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
+  [[ "${NODE_PREFIX}" =~ ^[A-Z]{2}$ ]] || NODE_PREFIX="SG"
+  PROVIDER_NAME="$(detect_provider_name)"
   BDP_PROFILE="asia"
+  [[ "${NODE_PREFIX}" =~ ^(US|CA|GB|DE|FR|NL|AU)$ ]] && BDP_PROFILE="us"
   IPV6_NODES_ENABLE="1"
   VLESS_PORT="$(pick_free_port 443)"
   HY2_PORT="$(pick_free_port 34443)"
@@ -1587,8 +1655,9 @@ do_install() {
   TRAFFIC_OFFSET_BYTES="0"
   TRAFFIC_OFFSET_CYCLE=""
   HY2_CC_MODE="bbr"
-  HY2_UP_MBPS="50"
-  HY2_DOWN_MBPS="200"
+  HY2_HOME_ENABLE="1"
+  HY2_UP_MBPS="80"
+  HY2_DOWN_MBPS="300"
   HY2_OBFS_ENABLE="0"
   HY2_OBFS_PASS="$(openssl rand -hex 12)"
   HY2_HOP_ENABLE="1"
@@ -1651,6 +1720,12 @@ do_upgrade() {
   tune_journald
   ensure_vnstat
 
+  # 自动识别运营商名称（如 Oracle / RackNerd，用于「🇸🇬 Oracle」风格订阅命名）
+  if [[ -z "${PROVIDER_NAME:-}" ]]; then
+    PROVIDER_NAME="$(detect_provider_name)"
+    info "已自动识别运营商名称: ${GREEN}$(country_to_flag "${NODE_PREFIX}") ${PROVIDER_NAME}${NC}"
+  fi
+
   # 自动检测公网 IPv4 / IPv6 变化并同步
   local cur_v4 cur_v6
   cur_v4="$(detect_ipv4)"
@@ -1677,9 +1752,9 @@ do_upgrade() {
   else
     setup_systemd --soft
   fi
-  local hy2_desc="自适应 BBR"
-  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_desc="Brutal ${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M"
-  info "无损升级完成！已启用 4 协议 (含 AnyTLS) + Hy2(${hy2_desc}) + 双栈 IPv6 + BDP(${BDP_PROFILE})。"
+  local hy2_desc="自适应 BBR + 家宽极速(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M)"
+  [[ "${HY2_HOME_ENABLE:-1}" != "1" ]] && hy2_desc="自适应 BBR"
+  info "无损升级完成！订阅名称: $(country_to_flag "${NODE_PREFIX}") ${SUB_NAME:-${PROVIDER_NAME:-VPS}} | Hy2: ${hy2_desc} | 双栈 IPv6 + BDP(${BDP_PROFILE})。"
   info "快捷管理命令已统一为 ${GREEN}sb${NC}，请直接到 Windows / Mac / iPhone 客户端点击「更新订阅」，无需重新扫码！"
   show_nodes
 }
@@ -1750,11 +1825,14 @@ do_sub_manage() {
   if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
     sst="${GREEN}运行中${NC}"
   fi
-  echo -e "\n订阅服务状态: ${sst} (端口: ${SUB_PORT} | 自动命名: ${GREEN}${SUB_NAME:-${NODE_PREFIX}-VPS}${NC})"
+  local flag def_name
+  flag="$(country_to_flag "${NODE_PREFIX}")"
+  def_name="${flag} ${PROVIDER_NAME:-VPS}"
+  echo -e "\n订阅服务状态: ${sst} (端口: ${SUB_PORT} | 自动命名: ${GREEN}${SUB_NAME:-${def_name}}${NC})"
   echo "1. 开启订阅服务"
   echo "2. 临时关闭订阅服务（设备导入完后可关，更隐蔽）"
   echo "3. 重置订阅 Token 链接（旧链接立刻失效）"
-  echo "4. 自定义订阅显示名称（客户端导入时自动命名，如 SG甲骨文）"
+  echo "4. 自定义订阅显示名称（客户端导入时自动命名，如 🇸🇬 甲骨文 / 🇺🇸 RackNerd）"
   echo "0. 返回"
   read -e -r -p "请选择 [0-4]: " sc
   case "${sc}" in
@@ -1771,10 +1849,10 @@ do_sub_manage() {
       ;;
     4)
       local new_sub_name
-      read -e -r -p "请输入订阅名称（留空恢复默认 ${NODE_PREFIX}-VPS）[${SUB_NAME:-${NODE_PREFIX}-VPS}]: " new_sub_name
+      read -e -r -p "请输入订阅名称（留空恢复默认 ${def_name}）[${SUB_NAME:-${def_name}}]: " new_sub_name
       SUB_NAME="$(echo "${new_sub_name}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
       save_env
-      info "订阅自动命名已更新为: ${GREEN}${SUB_NAME:-${NODE_PREFIX}-VPS}${NC}（无需重启服务，客户端刷新即生效）"
+      info "订阅自动命名已更新为: ${GREEN}${SUB_NAME:-${def_name}}${NC}（无需重启服务，客户端刷新即生效）"
       ;;
     *) ;;
   esac
@@ -1790,11 +1868,12 @@ do_auto_tune() {
   mem_mb="$(awk '/MemTotal:/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 1024)"
   info "[1/5] 探测硬件规格: ${cpu_cores} 核 CPU | ${mem_mb}MB 内存 | 架构 $(uname -m)"
 
-  # 1. 自动识别 VPS 地区前缀
+  # 1. 自动识别 VPS 地区前缀与运营商名称
   country="$(curl -4 -fsSL --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
   if [[ "${country}" =~ ^[A-Z]{2}$ ]]; then
     NODE_PREFIX="${country}"
-    info "[2/5] 自动识别地区前缀: ${GREEN}${NODE_PREFIX}${NC}"
+    [[ -n "${PROVIDER_NAME:-}" ]] || PROVIDER_NAME="$(detect_provider_name)"
+    info "[2/5] 自动识别地区与运营商: ${GREEN}$(country_to_flag "${NODE_PREFIX}") ${NODE_PREFIX} / ${PROVIDER_NAME:-VPS}${NC}"
   else
     warn "[2/5] 地区自动探测超时，保留原前缀: ${NODE_PREFIX}"
   fi
@@ -1888,8 +1967,8 @@ do_auto_tune() {
   echo -e "  地区前缀      : ${GREEN}${NODE_PREFIX}${NC} | Reality SNI: ${GREEN}${REALITY_SNI}${NC}"
   echo -e "  内核 BDP 调优 : ${GREEN}BBR + fq + TFO + ${bdp_desc}${NC} | 日志封顶: ${GREEN}100MB${NC}"
   echo -e "  隐私与防封    : ${GREEN}DoH 加密解析 (1.1.1.1) + 自动拦截 BT/P2P 与内网回流 + AnyTLS 填充抗特征${NC}"
-  local hy2_summary="自适应 BBR (多网络自动伸缩)"
-  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_summary="Brutal 上行 ${HY2_UP_MBPS} Mbps / 下行 ${HY2_DOWN_MBPS} Mbps"
+  local hy2_summary="自适应 BBR + 家宽极速 Brutal (${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M)"
+  [[ "${HY2_HOME_ENABLE:-1}" != "1" ]] && hy2_summary="自适应 BBR (多网络自动伸缩)"
   echo -e "  Hy2 拥塞控制  : ${GREEN}${hy2_summary}${NC} | 端口跳跃: ${GREEN}已开启 (${HY2_HOP_START}-${HY2_HOP_END})${NC}"
   echo -e "  双栈 IPv6     : $( [[ "${IPV6_NODES_ENABLE}" == "1" ]] && echo -e "${GREEN}已开启 (${SERVER_IPV6})${NC}" || echo -e "${YELLOW}无公网 IPv6，已自动关闭${NC}" )"
   if [[ "${code_oai}" != "200" && "${code_oai}" != "301" && "${code_oai}" != "302" && "${code_oai}" != "307" ]] || [[ "${code_gem}" != "200" && "${code_gem}" != "301" && "${code_gem}" != "302" ]]; then
@@ -1903,17 +1982,16 @@ do_auto_tune() {
 do_modify_manual() {
   load_env || return 1
   echo ""
-  echo "当前: 地区=${NODE_PREFIX} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | VLESS=${VLESS_PORT} | Hy2=${HY2_PORT}(模式=${HY2_CC_MODE}, 跳跃=${HY2_HOP_ENABLE}, 混淆=${HY2_OBFS_ENABLE}) | TUIC=${TUIC_PORT} | AnyTLS=${ANYTLS_PORT}"
-  local old_vless="${VLESS_PORT}" old_sni="${REALITY_SNI}" old_hy2="${HY2_PORT}" old_hy2_cc="${HY2_CC_MODE}" old_obfs="${HY2_OBFS_ENABLE}" old_tuic="${TUIC_PORT}" old_any="${ANYTLS_PORT}"
-  read -e -r -p "节点地区前缀 (如 SG / US) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
+  echo "当前: 地区=${NODE_PREFIX}($(country_to_flag "${NODE_PREFIX}")) | 运营商=${PROVIDER_NAME:-VPS} | BDP=${BDP_PROFILE} | IPv6=${IPV6_NODES_ENABLE} | Hy2家宽专享=${HY2_HOME_ENABLE}(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M)"
+  local old_vless="${VLESS_PORT}" old_sni="${REALITY_SNI}" old_hy2="${HY2_PORT}" old_hy2_home="${HY2_HOME_ENABLE}" old_hy2_cc="${HY2_CC_MODE}" old_obfs="${HY2_OBFS_ENABLE}" old_tuic="${TUIC_PORT}" old_any="${ANYTLS_PORT}"
+  read -e -r -p "节点地区代码 (如 SG / US / JP，自动转国旗 Emoji) [${NODE_PREFIX}]: " v && NODE_PREFIX="${v:-${NODE_PREFIX}}"
+  read -e -r -p "运营商名称 (用于订阅名称如 Oracle / RackNerd) [${PROVIDER_NAME:-VPS}]: " v && PROVIDER_NAME="${v:-${PROVIDER_NAME:-VPS}}"
   read -e -r -p "BDP 缓冲调优档位 (asia=16M / us=32M高延迟美机) [${BDP_PROFILE}]: " v && BDP_PROFILE="${v:-${BDP_PROFILE}}"
   read -e -r -p "启用 IPv6 晚高峰专属节点 (1开/0关) [${IPV6_NODES_ENABLE}]: " v && IPV6_NODES_ENABLE="${v:-${IPV6_NODES_ENABLE}}"
-  read -e -r -p "Hy2 拥塞模式 (bbr=自适应推荐 / brutal=固定上下行) [${HY2_CC_MODE}]: " v && HY2_CC_MODE="${v:-${HY2_CC_MODE}}"
-  if [[ "${HY2_CC_MODE}" == "brutal" ]]; then
-    read -e -r -p "Hy2 客户端上行 Brutal 带宽 Mbps [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
-    read -e -r -p "Hy2 客户端下行 Brutal 带宽 Mbps [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
-  else
-    HY2_CC_MODE="bbr"
+  read -e -r -p "生成「Hy2-家宽极速」Brutal 专享节点 (1开/0关) [${HY2_HOME_ENABLE}]: " v && HY2_HOME_ENABLE="${v:-${HY2_HOME_ENABLE}}"
+  if [[ "${HY2_HOME_ENABLE}" == "1" ]]; then
+    read -e -r -p "家宽极速 Brutal 上行 Mbps (建议为家里实测上传的 70%-80%) [${HY2_UP_MBPS}]: " v && HY2_UP_MBPS="${v:-${HY2_UP_MBPS}}"
+    read -e -r -p "家宽极速 Brutal 下行 Mbps (建议为家里实测下载的 50%-60%) [${HY2_DOWN_MBPS}]: " v && HY2_DOWN_MBPS="${v:-${HY2_DOWN_MBPS}}"
   fi
   read -e -r -p "Hy2 Salamander 混淆 (1开/0关，运营商严控UDP时开) [${HY2_OBFS_ENABLE}]: " v && HY2_OBFS_ENABLE="${v:-${HY2_OBFS_ENABLE}}"
   read -e -r -p "Hy2 端口跳跃 (1开/0关) [${HY2_HOP_ENABLE}]: " v && HY2_HOP_ENABLE="${v:-${HY2_HOP_ENABLE}}"
@@ -1927,7 +2005,7 @@ do_modify_manual() {
   read -e -r -p "TUIC UDP 端口 [${TUIC_PORT}]: " v && TUIC_PORT="${v:-${TUIC_PORT}}"
   read -e -r -p "AnyTLS TCP 端口 [${ANYTLS_PORT}]: " v && ANYTLS_PORT="${v:-${ANYTLS_PORT}}"
   save_env; tune_bbr; render_configs; apply_hop; open_firewall
-  if [[ "${old_vless}" != "${VLESS_PORT}" || "${old_sni}" != "${REALITY_SNI}" || "${old_hy2}" != "${HY2_PORT}" || "${old_hy2_cc}" != "${HY2_CC_MODE}" || "${old_obfs}" != "${HY2_OBFS_ENABLE}" || "${old_tuic}" != "${TUIC_PORT}" || "${old_any}" != "${ANYTLS_PORT}" ]]; then
+  if [[ "${old_vless}" != "${VLESS_PORT}" || "${old_sni}" != "${REALITY_SNI}" || "${old_hy2}" != "${HY2_PORT}" || "${old_hy2_home}" != "${HY2_HOME_ENABLE}" || "${old_hy2_cc}" != "${HY2_CC_MODE}" || "${old_obfs}" != "${HY2_OBFS_ENABLE}" || "${old_tuic}" != "${TUIC_PORT}" || "${old_any}" != "${ANYTLS_PORT}" ]]; then
     reload_sing_box
     info "内核已平滑热重载！"
   else
@@ -1940,9 +2018,9 @@ do_modify() {
   load_env || return 1
   echo ""
   echo -e "${CYAN}--- 性能与参数调优 ---${NC}"
-  local hy2_cur="自适应 BBR"
-  [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]] && hy2_cur="Brutal ${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M"
-  echo -e "当前: 地区=${GREEN}${NODE_PREFIX}${NC} | BDP=${GREEN}${BDP_PROFILE}${NC} | Hy2=${GREEN}${hy2_cur}${NC} | 跳跃=${HY2_HOP_ENABLE} | 混淆=${HY2_OBFS_ENABLE} | IPv6=${IPV6_NODES_ENABLE}"
+  local hy2_cur="自适应 BBR + 家宽极速(${HY2_UP_MBPS}/${HY2_DOWN_MBPS}M)"
+  [[ "${HY2_HOME_ENABLE:-1}" != "1" ]] && hy2_cur="自适应 BBR"
+  echo -e "当前: $(country_to_flag "${NODE_PREFIX}") ${NODE_PREFIX}(${PROVIDER_NAME:-VPS}) | BDP=${GREEN}${BDP_PROFILE}${NC} | Hy2=${GREEN}${hy2_cur}${NC} | 跳跃=${HY2_HOP_ENABLE} | 混淆=${HY2_OBFS_ENABLE} | IPv6=${IPV6_NODES_ENABLE}"
   echo "1. 一键智能全自动调优（推荐，直接回车自动按本机硬件/延迟/带宽调至最佳）"
   echo "2. 手动高级微调（仅需单独修改端口 / SNI / Salamander 混淆时使用）"
   echo "0. 返回"
@@ -2368,7 +2446,7 @@ do_cdn_setup() {
   render_configs
   open_firewall
   reload_sing_box
-  info "Cloudflare CDN 复活甲兜底节点 (${NODE_PREFIX}-CDN-复活备用) 已热重载开启（已分配独立 CDN_UUID）！"
+  info "Cloudflare CDN 复活甲兜底节点 ($(country_to_flag "${NODE_PREFIX}") CDN-复活备用) 已热重载开启（已分配独立 CDN_UUID）！"
   echo -e "${YELLOW}[云防火墙必看提醒] 若使用甲骨文 OCI / 阿里云 / AWS 等云主机，请务必到云商后台「安全列表 / 安全组」手动放行入站 TCP 端口 ${CDN_PORT}，否则 Cloudflare 边缘将无法回源！${NC}"
   info "该节点平时不会进入自动测速池、不影响日常网速；仅在直连受阻时兜底。请到各端点击「更新订阅」即可同步！"
   show_nodes

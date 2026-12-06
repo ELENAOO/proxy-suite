@@ -26,32 +26,33 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.9.0（sing-box 4 协议 + Hy2 自适应BBR + 可选 CF CDN 复活甲 + 证书续签告警推送 + 沙盒化自适应 HTTPS 订阅，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.10.0（国旗 Emoji 节点 + 运营商订阅命名 + Hy2 自适应/家宽双模式 + 可选 CF CDN + 续签告警推送，快捷命令: sb）
 ├── clash-verge/
-│   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（用途解耦 + 校园网 UDP 自动回退 TCP + 代理拉取 GitHub 官方规则 + 大文件直连）
+│   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（自建单机极简 1 主分组一处切换 + 识别国旗 Emoji + 保留全部国内与大文件直连规则）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + unified-delay + store-fake-ip）
 │   ├── dns_config.yaml                    # Fake-IP + 国内 DoH 加速 DNS 覆写模板（仅监听 127.0.0.1:1053）
 │   └── config.tun.example.yaml            # TUN (stack: mixed) 核心参数参考
 └── shadowrocket/
-    └── MyRule.conf                        # iPhone 小火箭配置（用途解耦 + 被墙清单 GFWList + FINAL,DIRECT 保障国内软件直连）
+    └── MyRule.conf                        # iPhone 小火箭极简配置（零策略组，首页单节点直选 + 被墙清单 GFWList + FINAL,DIRECT 保障国内软件直连）
 ```
 
 ---
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.9.0）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.10.0）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`；更新内核前自动先校验现有配置，校验不通过则保留原内核）。
-- **4 协议常开 + 自适应拥塞控制 + AnyTLS 官方填充抗特征 + 双栈 IPv6 晚高峰专线 + 可选 Cloudflare CDN 复活甲**：
+- **国旗 Emoji 节点 + 运营商订阅自动命名**：自动按 VPS 地区与归属识别国旗 Emoji 与运营商简称——订阅卡片默认自动命名为 **`🇸🇬 Oracle`** / **`🇺🇸 RackNerd`**（菜单 `4 → 4` 随时自定义），节点名去掉冗长字母前缀、简洁直观：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
   | :--- | :--- | :--- | :--- |
-  | `SG-Reality-日常稳定` | VLESS + Reality + Vision (`TFO`) | TCP (IPv4) | 日常主力：AI（GPT/Claude/Gemini/Muse）、X、Gmail、网页与校园网 TCP 回退 |
-  | `SG-Hy2-视频极速` | Hysteria2（**默认自适应 BBR**，可选 Brutal + 端口跳跃 + 可选 Salamander 混淆） | UDP / QUIC (IPv4) | 看视频主力：4K YouTube/Netflix，在千兆家宽/校园网/5G 间自动伸缩速率不丢包 |
-  | `SG-TUIC-秒开备用` | TUIC v5（BBR + `zero_rtt_handshake`） | UDP / QUIC (IPv4) | 低延迟交互与高速备胎 |
-  | `SG-AnyTLS-抗封备用` | AnyTLS（常开 + 官方 `stop=8` 填充抗特征） | TCP (IPv4) | 第 4 道防线：轻量抗特征 TCP 备选，兼容新版 Clash Verge Rev 与小火箭 |
-  | `SG-Reality-IPv6晚高峰` | VLESS + Reality + Vision (`TFO`) | TCP (IPv6) | 晚高峰专线：本地宽带有原生 IPv6 时避开拥堵 IPv4 出口 |
-  | `SG-Hy2-IPv6极速` | Hysteria2（自适应 BBR + IPv6 端口跳跃） | UDP / QUIC (IPv6) | 晚高峰双栈极限看视频通道 |
-  | `SG-CDN-复活备用` *(可选)* | VLESS + WebSocket + TLS（独立 `CDN_UUID`，过 Cloudflare 橙云 CDN） | TCP / WS | 「复活甲」兜底：平时被客户端隔离不参与测速，直连受阻时救场（开启时需在云商安全列表放行对应 TCP 端口如 `2053`） |
+  | `🇸🇬 Reality-日常稳定` | VLESS + Reality + Vision (`TFO`) | TCP (IPv4) | 校园网 / 日常主力：最稳抗封，就算校园网禁用 UDP 也能秒开 |
+  | `🇸🇬 Hy2-家宽极速` | Hysteria2（**Brutal 80/300 Mbps** + 端口跳跃，同端口双模式零新开端口） | UDP / QUIC (IPv4) | **家里千兆 Wi-Fi 专享**：晚高峰暴力拉满 4K/8K 与大文件（不参与自动测速，在家手动点选） |
+  | `🇸🇬 Hy2-自适应` | Hysteria2（**自适应 BBR** + 端口跳跃 + 可选 Salamander 混淆） | UDP / QUIC (IPv4) | 校园网 / 手机 5G 流量自适应加速，不丢包不限速 |
+  | `🇸🇬 TUIC-秒开备用` | TUIC v5（BBR + `zero_rtt_handshake`） | UDP / QUIC (IPv4) | 低延迟交互与高速备胎 |
+  | `🇸🇬 AnyTLS-抗封备用` | AnyTLS（常开 + 官方 `stop=8` 填充抗特征） | TCP (IPv4) | 第 4 道防线：轻量抗特征 TCP 备选，兼容新版 Clash Verge Rev 与小火箭 |
+  | `🇸🇬 Reality-IPv6晚高峰` | VLESS + Reality + Vision (`TFO`) | TCP (IPv6) | 晚高峰专线：本地宽带有原生 IPv6 时避开拥堵 IPv4 出口 |
+  | `🇸🇬 Hy2-IPv6极速` | Hysteria2（自适应 BBR + IPv6 端口跳跃） | UDP / QUIC (IPv6) | 晚高峰双栈极限看视频通道 |
+  | `🇸🇬 CDN-复活备用` *(可选)* | VLESS + WebSocket + TLS（独立 `CDN_UUID`，过 Cloudflare 橙云 CDN） | TCP / WS | 「复活甲」兜底：平时被客户端隔离不参与测速，直连受阻时救场（开启时需在云商安全列表放行对应 TCP 端口如 `2053`） |
 - **安全、隐私与权限加固（v2.9.0）**：
   - **目录与进程隔离**：`/etc/vps-proxy` 锁死 `0700`，密钥与订阅配置 `0600`；订阅服务从配置文件读取 Token（不在 `ps aux` 暴露），配合 systemd 严格沙盒（`ProtectSystem=strict` / `NoNewPrivileges` / `MemoryMax=128M` / 并发连接上限 + `vnstat` 15 秒内存缓存），且升级时尊重用户手动关闭订阅的状态；
   - **双层私网隔离与防封号**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号），并在 **DNS 解析前与解析后** 双层拦截 `ip_is_private`（防恶意域名解析至回环或云元数据地址）；
@@ -69,14 +70,9 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ### 2. 电脑端（Windows / macOS — Clash Verge Rev）
 - **订阅导入**：直接粘贴 VPS 提供的通用聚合订阅链接（支持自动命名与 24h 自动静默更新）。
 - **扩展分流脚本（[`clash-verge/Script.js`](clash-verge/Script.js)）**：
-  - **节点用途解耦 + 校园网 UDP 封锁无感回退 TCP**：
-    - `🚀 节点选择` → 默认 `⚡ 自动测速`（日常网页/社交/默认全能，自动隔离 CDN 复活甲）；
-    - `🤖 AI 专用` → 默认 `🛡️ 稳定防跳IP`（`fallback` 优先主力 IPv4，末尾 CDN 兜底，覆盖 OpenAI/Claude/Gemini/Meta Muse 等）；
-    - `📺 影音流媒体` → 默认 `📺 影音自动`（`fallback` 优先走 `🎬 极速流媒体` 的 Hy2/TUIC 大带宽节点；**在校园网禁用 UDP 时自动无感回退到 `⚡ 自动测速` 里的 TCP Reality/AnyTLS**）；
-  - **HTTPS 防劫持测速**：全部测速链接统一使用 `https://www.gstatic.com/generate_204`，避免校园网认证页劫持 HTTP 返回假在线；
-  - **代理拉取官方规则集**：8 个规则集全部经 `proxy: "🚀 节点选择"` 直接从 GitHub 官方源拉取，不再受国内 `cdn.jsdelivr.net` 波动影响；
-  - **大文件防偷跑直连**：自动直连 Apple 系统更新/App Store CDN、Windows Update、Steam 游戏本体下载 CDN（Steam 商店与社区仍走代理）；
-  - **多地区智能识别**：支持任意 2 位地区前缀（如 `SG`/`US`/`JP`/`CA`/`DE`），多地区自动隐藏空组且绝不向代理组混入 `DIRECT`；仅直连合法纯 VPS IP 防 SSH 断连。
+  - **自建单机极致精简（告别套娃）**：仅保留 1 个主控分组 **`🚀 节点选择`**（直接列出你的全部国旗 Emoji 节点 + 1 个可选 `⚡ 自动测速`，且自动测速自动排除 `家宽极速` 与 `CDN 复活`），**点选哪个节点，AI / YouTube / 海外网页就全部走哪个节点，一处切换全局生效**；
+  - **多地区自动展开**：未来若同时挂载多国节点或导入第三方机场，自动按国旗/地区展开分组且绝不混入 `DIRECT`；
+  - **100% 保留底层分流与直连规则**：国内域名/IP/银行/微信/校园内网直连、Apple/Windows 系统更新与 Steam 游戏下载 CDN 直连、广告拦截、YouTube UDP 443 防卡顿、VPS 纯 IP 直连防 SSH 断连，全部规则集经代理直拉 GitHub 官方源，测速统一采用 `https://www.gstatic.com/generate_204`。
 - **DNS 与 TUN 安全参数**：
   - [`clash-verge/dns_config.yaml`](clash-verge/dns_config.yaml) 仅绑定本机回环 `127.0.0.1:1053`（防止在校园网/公共 Wi-Fi 暴露 DNS 端口），在 Clash Verge Rev 设置中保持 **开启 DNS 覆写（`enable_dns_settings: true`）** 与 **Service Mode + TUN（`stack: mixed`）**。
 
@@ -84,9 +80,9 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 - **节点导入**：扫描 VPS 终端输出的聚合订阅二维码（或 `+ → Subscribe` 粘贴通用订阅链接）。
 - **分流配置一键远程订阅**（在小火箭底部 **「配置」→ 右上角 `+`** 粘贴下载并设为「使用配置」，以后规则更新只需点一下「更新」即可同步）：
   - **推荐（GitHub Raw 直链）**：`https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/shadowrocket/MyRule.conf`
-  - **策略设计**：
-    - **节点用途解耦**：`🤖 AI 专用` 绑定 `🛡️ 稳定防跳IP`（锁定 IPv4 排除 IPv6/CDN），`📺 影音流媒体` 绑定 `🎬 极速流媒体`（覆盖 Hy2/TUIC/Reality，校园网禁 UDP 自动回退 TCP），全部使用 HTTPS 测速防劫持；
-    - **白名单核心兜底 + 被墙清单 + `FINAL,DIRECT`**：内置 GitHub 与常用 AI/Google/YouTube/Meta Muse/Telegram/X 核心域名，所有外部规则集直拉 GitHub 官方源，并在 `FINAL,DIRECT` 前挂载 Loyalsoldier `gfw.txt` 被墙清单——新海外 App 与外网网页开箱即用，而国内银行、炒股、微信、校园内网与未命中规则的国内流量仍走 `FINAL,DIRECT` 直连。
+  - **策略设计（极简零分组）**：
+    - 彻底移除所有冗余 `[Proxy Group]`，所有海外白名单软件（AI 含 Meta Muse、YouTube/Netflix/Disney+/Twitch、Google/Gmail、TG、X、IG、WhatsApp、GitHub）与 `Loyalsoldier/surge-rules` 被墙清单（`gfw.txt`）**全部统一走 `PROXY`（小火箭首页你直接点选的单节点）**；
+    - 底部维持 **`FINAL,DIRECT`**，所有国内银行、炒股、微信、校园内网与未命中规则的网站 100% 强制国内直连。
   - 推荐设置：首页「全局路由」选 **「配置」**、延迟测试方法 `CONNECT`、开启 `UDP 转发`、关闭 `按需求连接`。
 
 ---
