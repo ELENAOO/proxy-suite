@@ -202,7 +202,15 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,xz.pphimalayanrt.com,DIRECT",
   ];
 
+  // 部分订阅未启用客户端 DNS 覆写，需在订阅自带的 DNS 中也保留该例外。
+  const modelHost = "znbcode.com";
+  if (config.dns && config.dns.enable) {
+    const dns = config.dns;
+    dns["nameserver-policy"] = { ...dns["nameserver-policy"], [modelHost]: ["system"] };
+    if (dns["direct-nameserver"]) dns["direct-nameserver-follow-policy"] = true;
+  }
   config["rules"] = [
+    `DOMAIN,${modelHost},DIRECT`,
     ...vpsDirectRules,
     "DOMAIN-SUFFIX,push.apple.com,DIRECT",
     ...["github.com", "githubusercontent.com", "githubassets.com", "jsdelivr.net"]
