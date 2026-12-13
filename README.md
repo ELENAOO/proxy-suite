@@ -20,17 +20,17 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ---
 
-## v2.11.2 一键更新（方案 A 默认直连 + DNS 防死锁 + 24h 脱敏排错）
+## v2.11.3 一键更新（方案 A 默认直连 + 整合订阅加固 + 精准故障时间段脱敏诊断）
 
 1. **统一规则（方案 A）**：电脑 Clash Verge Rev 与手机 Shadowrocket 均采用**未命中规则默认直连**（`MATCH,DIRECT` / `FINAL,DIRECT`），共用一份 GitHub 个人代理名单 [`rules/personal.list`](rules/personal.list)（每行一条 `DOMAIN-SUFFIX,example.org`，不写策略名或私密信息）。以后新增需代理网站，只需改这一处。
 2. **电脑端真·一键更新订阅**：
-   - 首次在 VPS 执行 `sb → 8` 升级到 **`v2.11.2`**（自动预热策略磁盘缓存 `/var/cache/vps-sub/policy_cache.json`，GitHub 临时不可达时自动降级缓存、告别冷启动 `503`）；
-   - 升级后在 Clash Verge Rev 刷新原订阅（保留链接不变），旧电脑一次性同步新版 `Script.js`（会自动识别整合订阅并放行）并在该订阅下关闭本地「DNS 覆写」；
-   - 此后只需点订阅卡片的 **「更新」**，VPS 会自动把节点、`rules/personal.list`、`clash-verge/policy.json` 分流与 DNS 一起下发（新电脑直接导入整合订阅即可，无需手动装脚本）。
+   - 首次在 VPS 执行 `sb → 8` 升级到 **`v2.11.3`**（自动预热策略磁盘缓存 `/var/cache/vps-sub/policy_cache.json`，带 14 秒并发锁、30 秒失败冷却与缓存写盘日志，GitHub 临时不可达时自动降级缓存、告别 `503`）；
+   - 升级后在 Clash Verge Rev 刷新原订阅（保留链接不变）：新电脑直接导入整合订阅即可（**无需本地脚本，且关闭该订阅的「DNS 覆写」**，让整合订阅自带的 DNS 生效）；旧电脑若曾粘贴过旧版「全局扩展脚本」，清空脚本（或同步新版 `Script.js` 自动放行）并关闭该订阅的「DNS 覆写」后刷新一次即可；
+   - 此后只需点订阅卡片的 **「更新」**，VPS 会自动把节点、`rules/personal.list`、`clash-verge/policy.json` 分流与 DNS 一起下发。
 3. **运维与维护提示**：
    - 仅增删 `rules/personal.list` 无需重建构建文件；若修改 `clash-verge/Script.js` 分流逻辑或 `clash-verge/dns_config.yaml`，需同步更新并提交 `clash-verge/policy.json`（可用 `node clash-verge/build-policy.cjs` 生成）；
-   - 遇偶发全节点断网时，先切换 `🇸🇬 CDN-复活备用` 定位链路并记下时间点，回到可连 VPS 的终端后运行 **`sb --diag`**（或 `sb → 13 → 2`，默认回溯 **24 小时**，可传 `sb --diag 48` 自定义小时数）一键导出脱敏排错报告；
-   - 电脑端针对 DeepSeek Harness 模型接口 `znbcode.com` 已内置精确直连与 `system` DNS 例外。
+   - 遇偶发全节点断网时，先切换 `🇸🇬 CDN-复活备用` 定位链路并记下时间点，回到可连 VPS 的终端后运行 **`sb --diag`**（默认回溯 24 小时）或 **`sb --diag 10:30`**（精准抓取 `10:10~10:50` 故障窗口完整日志，也可进菜单 `13 → 2`）一键导出脱敏排错报告；
+   - 电脑端针对 DeepSeek Harness 模型接口 `znbcode.com` 已内置精确直连与 `system` DNS 例外，且已将 `1.1.1.1`/`8.8.8.8` DoH 强制走代理并补齐国内 `direct-nameserver` 防止 `MATCH,DIRECT` 下 DNS 死锁。
 
 ## 目录结构
 
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── rules/
 │   └── personal.list                      # 电脑与手机共用的个人代理域名清单（一处维护全端生效）
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.2（快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.3（快捷命令: sb）
 ├── clash-verge/
 │   ├── policy.json                        # 供 VPS 整合订阅读取的声明式策略快照（dns/rules/rule-providers/sniffer）
 │   ├── build-policy.cjs                   # 从 Script.js + dns_config.yaml 生成 policy.json 的工具脚本
@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.2）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.3）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`；更新内核前自动先校验现有配置，校验不通过则保留原内核）。
 - **国旗 Emoji 节点 + 运营商订阅自动命名**：自动按 VPS 地区与归属识别国旗 Emoji 与运营商简称——订阅卡片默认自动命名为 **`🇸🇬 Oracle`** / **`🇺🇸 RackNerd`**（菜单 `4 → 4` 随时自定义），节点名去掉冗长字母前缀、简洁直观：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
@@ -94,7 +94,8 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   - **多地区自动展开**：未来若同时挂载多国节点或导入第三方机场，自动按国旗/地区展开分组且绝不混入 `DIRECT`；
   - **100% 保留底层分流与直连规则**：国内域名/IP/银行/微信/校园内网直连、Apple/Windows 系统更新与 Steam 游戏下载 CDN 直连、广告拦截、YouTube UDP 443 防卡顿、VPS 纯 IP 直连防 SSH 断连，全部规则集经代理直拉 GitHub 官方源，测速统一采用 `https://www.gstatic.com/generate_204`。
 - **DNS 与 TUN 安全参数**：
-  - [`clash-verge/dns_config.yaml`](clash-verge/dns_config.yaml) 仅绑定本机回环 `127.0.0.1:1053`（防止在校园网/公共 Wi-Fi 暴露 DNS 端口），在 Clash Verge Rev 设置中保持 **开启 DNS 覆写（`enable_dns_settings: true`）** 与 **Service Mode + TUN（`stack: mixed`）**。
+  - [`clash-verge/dns_config.yaml`](clash-verge/dns_config.yaml) 与整合订阅自带的 DNS 均仅绑定本机回环 `127.0.0.1:1053`（防止在校园网/公共 Wi-Fi 暴露 DNS 端口），内置国内 `direct-nameserver` 与 `znbcode.com: [system]`，并在 Clash Verge Rev 开启 **Service Mode + TUN（`stack: mixed`）**。
+  - **DNS 覆写区分说明**：使用 **`v2.11+` VPS 整合订阅**（如 `🇸🇬 Oracle`）时，请**关闭该订阅的本地「DNS 覆写」**，直接使用订阅自带 DNS；仅在使用**旧版订阅或第三方机场订阅**时，才需要开启本地 `dns_config.yaml` 覆写与 `Script.js`。
 
 ### 3. 手机端（iPhone — Shadowrocket 小火箭）
 - **节点导入**：扫描 VPS 终端输出的聚合订阅二维码（或 `+ → Subscribe` 粘贴通用订阅链接）。
@@ -121,7 +122,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   foreach($f in @("Script.js","Merge.yaml","dns_config.yaml")){ curl.exe -fsSL "$base/$f" -o "$t\$f"; if($LASTEXITCODE -ne 0){ throw "下载失败: $f" } }
   Copy-Item "$d\profiles\Script.js" "$d\profiles\Script.js.bak" -ErrorAction SilentlyContinue; Copy-Item "$d\profiles\Merge.yaml" "$d\profiles\Merge.yaml.bak" -ErrorAction SilentlyContinue; Copy-Item "$d\dns_config.yaml" "$d\dns_config.yaml.bak" -ErrorAction SilentlyContinue
   Copy-Item "$t\Script.js" "$d\profiles\Script.js" -Force; Copy-Item "$t\Merge.yaml" "$d\profiles\Merge.yaml" -Force; Copy-Item "$t\dns_config.yaml" "$d\dns_config.yaml" -Force; Remove-Item $t -Recurse -Force
-  Write-Host "全部 3 个文件校验并同步完成！请在 Clash Verge Rev 中点击刷新订阅并确认开启 DNS 覆写。" -ForegroundColor Green
+  Write-Host "全部 3 个文件校验并同步完成！若使用 VPS 整合订阅，请关闭该订阅的 DNS 覆写并点击刷新；仅第三方机场需开 DNS 覆写。" -ForegroundColor Green
   ```
 - **macOS (Terminal)**：
   ```bash
@@ -130,6 +131,6 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
   for f in Script.js Merge.yaml dns_config.yaml; do curl -fsSL "$base/$f" -o "$t/$f"; done
   cp -f "$d/profiles/Script.js" "$d/profiles/Script.js.bak" 2>/dev/null || true; cp -f "$d/profiles/Merge.yaml" "$d/profiles/Merge.yaml.bak" 2>/dev/null || true; cp -f "$d/dns_config.yaml" "$d/dns_config.yaml.bak" 2>/dev/null || true
   cp -f "$t/Script.js" "$d/profiles/Script.js" && cp -f "$t/Merge.yaml" "$d/profiles/Merge.yaml" && cp -f "$t/dns_config.yaml" "$d/dns_config.yaml"
-  echo "全部 3 个文件校验并同步完成！请在 Clash Verge Rev 中点击刷新订阅并确认开启 DNS 覆写。"
+  echo "全部 3 个文件校验并同步完成！若使用 VPS 整合订阅，请关闭该订阅的 DNS 覆写并点击刷新；仅第三方机场需开 DNS 覆写。"
   ```
-- 首次在新电脑使用 Clash Verge Rev 时，确保已开启 **Service Mode + TUN（`mixed`）** 与 **DNS 覆写**，导入 VPS 聚合订阅后关联全局扩展脚本 `Script` 即可。
+- 首次在新电脑使用 Clash Verge Rev 时，确保已开启 **Service Mode + TUN（`mixed`）**：若只导入 **`v2.11+` VPS 整合订阅**，直接导入并关闭该订阅的本地「DNS 覆写」即可一键生效（无需手动贴脚本）；若同时使用其他第三方机场订阅，才需同步新版 `Script.js` 与 `dns_config.yaml`（新版脚本会自动放行 VPS 整合订阅）。

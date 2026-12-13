@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.11.1 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.11.3 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR + 家宽极速Brutal同端口双模式) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
 # 内置：国旗Emoji节点与运营商订阅自动命名 + 极简无套娃分组 + Clash单次刷新整合策略(磁盘缓存容错防503) + Cloudflare域名真TLS证书与沙盒化自适应HTTPS订阅 + 巡检自愈与告警推送 + 一键脱敏排错诊断 + 实时月流量进度条与手动校准 + 防BT封号与双层内网隔离 + 一键智能调优 + 一键安全加固 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.11.2"
+SCRIPT_VERSION="v2.11.3"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -553,7 +553,7 @@ def get_vnstat_tx_bytes(iface, start_date, next_date, reset_day):
         data = json.loads(raw)
         ifaces = data.get("interfaces") or []
         if not ifaces:
-            return 0, iface
+            return None, iface, False
         target = ifaces[0]
         if iface:
             for item in ifaces:
@@ -566,8 +566,8 @@ def get_vnstat_tx_bytes(iface, start_date, next_date, reset_day):
             for m_item in traffic.get("month") or []:
                 dt = m_item.get("date") or {}
                 if dt.get("year") == start_date.year and dt.get("month") == start_date.month:
-                    return int(m_item.get("tx", 0)), used_iface
-            return 0, used_iface
+                    return int(m_item.get("tx", 0)), used_iface, True
+            return 0, used_iface, True
         else:
             total_tx = 0
             for d_item in traffic.get("day") or []:
@@ -578,9 +578,9 @@ def get_vnstat_tx_bytes(iface, start_date, next_date, reset_day):
                         total_tx += int(d_item.get("tx", 0))
                 except Exception:
                     continue
-            return total_tx, used_iface
+            return total_tx, used_iface, True
     except Exception:
-        return 0, iface
+        return None, iface, False
 
 def get_traffic_stats(use_cache=False):
     now = time.monotonic()
@@ -615,7 +615,16 @@ def get_traffic_stats(use_cache=False):
     start_date, next_date = compute_cycle(today, reset_day)
     cycle_id = start_date.strftime("%Y-%m-%d")
     iface = get_default_iface()
-    raw_tx, used_iface = get_vnstat_tx_bytes(iface, start_date, next_date, reset_day)
+    raw_tx, used_iface, vnstat_ok = get_vnstat_tx_bytes(iface, start_date, next_date, reset_day)
+    if not vnstat_ok:
+        if use_cache:
+            with _STATS_LOCK:
+                prev = _STATS_CACHE["data"]
+            if prev is not None and prev.get("cycle_id") == cycle_id:
+                fallback = dict(prev)
+                fallback["vnstat_ok"] = False
+                return fallback
+        raw_tx = 0
     active_offset = offset_bytes if offset_cycle == cycle_id else 0
     used_bytes = max(0, raw_tx + active_offset)
     total_bytes = int(limit_gb * (1024 ** 3))
@@ -623,6 +632,7 @@ def get_traffic_stats(use_cache=False):
     next_ts = int(datetime.datetime(next_date.year, next_date.month, next_date.day).timestamp())
     pct = round((used_bytes / total_bytes) * 100.0, 2) if total_bytes > 0 else 0.0
     result = {
+        "vnstat_ok": vnstat_ok,
         "iface": used_iface or "unknown",
         "cycle_id": cycle_id,
         "next_reset": next_date.strftime("%Y-%m-%d"),
@@ -638,19 +648,22 @@ def get_traffic_stats(use_cache=False):
         "remain_gb": round(remain_bytes / (1024 ** 3), 2),
         "pct": pct,
     }
-    with _STATS_LOCK:
-        _STATS_CACHE["ts"] = now
-        _STATS_CACHE["mtime"] = env_mtime
-        _STATS_CACHE["data"] = result
+    if vnstat_ok:
+        with _STATS_LOCK:
+            _STATS_CACHE["ts"] = now
+            _STATS_CACHE["mtime"] = env_mtime
+            _STATS_CACHE["data"] = result
     return result
 
 POLICY_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/policy.json'
 PERSONAL_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list'
 POLICY_CACHE_FILE = os.environ.get('SUB_POLICY_CACHE', '/var/cache/vps-sub/policy_cache.json')
 POLICY_DEDUPE_SEC = 5.0
+POLICY_FAIL_COOLDOWN_SEC = 30.0
 _policy_lock = threading.Lock()
 _policy = None
 _policy_ts = 0.0
+_policy_fail_ts = 0.0
 
 def validate_policy_dict(p):
     if not isinstance(p, dict) or set(p) != {'dns', 'rules', 'rule-providers', 'sniffer'}:
@@ -687,8 +700,8 @@ def save_policy_cache(p_raw):
             json.dump(p_raw, f, ensure_ascii=False, separators=(',', ':'))
         os.chmod(tmp, 0o600)
         os.replace(tmp, POLICY_CACHE_FILE)
-    except Exception:
-        pass
+    except Exception as exc:
+        print('Clash policy cache write failed:', type(exc).__name__, exc, file=sys.stderr)
 
 def load_policy_cache():
     try:
@@ -697,7 +710,8 @@ def load_policy_cache():
         with open(POLICY_CACHE_FILE, 'r', encoding='utf-8') as f:
             p_raw = json.load(f)
         return validate_policy_dict(p_raw)
-    except Exception:
+    except Exception as exc:
+        print('Clash policy cache load failed:', type(exc).__name__, file=sys.stderr)
         return None
 
 def fetch_policy():
@@ -721,14 +735,22 @@ def fetch_policy():
     return serialized
 
 def get_active_policy(refresh=True):
-    global _policy, _policy_ts
+    global _policy, _policy_ts, _policy_fail_ts
     now = time.time()
-    if _policy is not None and ((not refresh) or (now - _policy_ts < POLICY_DEDUPE_SEC)):
+    if _policy is not None and (
+        (not refresh)
+        or (now - _policy_ts < POLICY_DEDUPE_SEC)
+        or (_policy_fail_ts > 0.0 and (now - _policy_fail_ts < POLICY_FAIL_COOLDOWN_SEC))
+    ):
         return _policy
-    if _policy_lock.acquire(timeout=7):
+    if _policy_lock.acquire(timeout=14):
         try:
             now = time.time()
-            if _policy is not None and ((not refresh) or (now - _policy_ts < POLICY_DEDUPE_SEC)):
+            if _policy is not None and (
+                (not refresh)
+                or (now - _policy_ts < POLICY_DEDUPE_SEC)
+                or (_policy_fail_ts > 0.0 and (now - _policy_fail_ts < POLICY_FAIL_COOLDOWN_SEC))
+            ):
                 return _policy
             if not refresh:
                 cached = load_policy_cache()
@@ -738,11 +760,14 @@ def get_active_policy(refresh=True):
             try:
                 _policy = fetch_policy()
                 _policy_ts = time.time()
+                _policy_fail_ts = 0.0
                 return _policy
             except Exception as exc:
                 print('Clash policy refresh failed, using fallback cache:', type(exc).__name__, file=sys.stderr)
                 if _policy is None:
                     _policy = load_policy_cache()
+                if _policy is not None:
+                    _policy_fail_ts = time.time()
                 return _policy
         finally:
             _policy_lock.release()
@@ -757,9 +782,13 @@ def with_policy(data, refresh=True):
     nodes, sep, old_rules = rest.partition('\nrules:\n')
     if not sep or '\nproxy-groups:\n' not in nodes:
         return None
+    policy_rules = json.loads(p['rules'])
+    seen_rules = set(policy_rules)
     bypass = [line.strip()[2:] for line in old_rules.splitlines()
-              if line.strip().startswith(('- IP-CIDR,', '- IP-CIDR6,'))]
-    rules = json.dumps(bypass + json.loads(p['rules']), ensure_ascii=False)
+              if line.strip().startswith(('- IP-CIDR,', '- IP-CIDR6,'))
+              and line.strip().endswith(',DIRECT,no-resolve')
+              and line.strip()[2:] not in seen_rules]
+    rules = json.dumps(bypass + policy_rules, ensure_ascii=False)
     return (prefix + '\ndns: ' + p['dns'] + '\nproxies:\n' + nodes +
             '\nsniffer: ' + p['sniffer'] + '\nrule-providers: ' + p['rule-providers'] +
             '\nrules: ' + rules + '\n').encode()
@@ -1152,7 +1181,7 @@ EOF
   if [[ "${HY2_OBFS_ENABLE}" == "1" ]]; then
     obfs_q="&obfs=salamander&obfs-password=${HY2_OBFS_PASS}"
   fi
-  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+  if [[ "${HY2_HOME_ENABLE:-1}" != "1" && "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
     bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
   fi
   home_bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
@@ -1282,7 +1311,7 @@ EOF
   if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
     echo "    ports: \"${HY2_HOP_START}-${HY2_HOP_END}\"" >> "${CLASH_FILE}"
   fi
-  if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+  if [[ "${HY2_HOME_ENABLE:-1}" != "1" && "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
     cat >> "${CLASH_FILE}" <<EOF
     up: "${HY2_UP_MBPS} Mbps"
     down: "${HY2_DOWN_MBPS} Mbps"
@@ -1363,7 +1392,7 @@ EOF
     if [[ "${HY2_HOP_ENABLE}" == "1" ]]; then
       echo "    ports: \"${HY2_HOP_START}-${HY2_HOP_END}\"" >> "${CLASH_FILE}"
     fi
-    if [[ "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
+    if [[ "${HY2_HOME_ENABLE:-1}" != "1" && "${HY2_CC_MODE:-bbr}" == "brutal" ]]; then
       cat >> "${CLASH_FILE}" <<EOF
     up: "${HY2_UP_MBPS} Mbps"
     down: "${HY2_DOWN_MBPS} Mbps"
@@ -1422,9 +1451,11 @@ proxy-groups:
 rules:
   - IP-CIDR,${SERVER_IP}/32,DIRECT,no-resolve
 $(if [[ -n "${SERVER_IPV6:-}" ]]; then printf '  - IP-CIDR6,%s/128,DIRECT,no-resolve' "${SERVER_IPV6}"; fi)
+  - IP-CIDR,1.1.1.1/32,🚀 节点选择,no-resolve
+  - IP-CIDR,8.8.8.8/32,🚀 节点选择,no-resolve
   - GEOIP,LAN,DIRECT,no-resolve
   - GEOIP,CN,DIRECT,no-resolve
-  - MATCH,🚀 节点选择
+  - MATCH,DIRECT
 EOF
   chmod 600 "${CLASH_FILE}"
 }
@@ -1435,6 +1466,14 @@ reload_sing_box() {
   else
     systemctl restart "${SERVICE_NAME}"
   fi
+}
+
+restart_sub_if_enabled() {
+  if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null || systemctl is-enabled --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then
+    systemctl restart "${SUB_SERVICE_NAME}"
+    return 0
+  fi
+  return 1
 }
 
 cleanup_legacy_cli() {
@@ -1498,6 +1537,7 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 ReadOnlyPaths=${BASE_DIR}
 CacheDirectory=vps-sub
+CacheDirectoryMode=0700
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 MemoryMax=128M
 TasksMax=32
@@ -1732,7 +1772,7 @@ do_check() {
   if [[ -n "${ip6}" ]]; then
     echo -e "  • ${GREEN}本机支持公网 IPv6，晚高峰建议优先测试「IPv6晚高峰 / Hy2-IPv6极速」节点。${NC}"
   fi
-  echo -e "  • 若校园网/运营商屏蔽 UDP，客户端影音组会自动回退到 TCP (Reality)；如仍受限可进菜单 5 开启 Hy2 Salamander 混淆。"
+  echo -e "  • 若校园网/运营商屏蔽 UDP，请直接在客户端主分组切换到「Reality-日常稳定」(TCP)；如仍受限可进菜单 5 开启 Hy2 Salamander 混淆。"
 }
 
 do_self_update() {
@@ -2361,27 +2401,37 @@ do_cert_watchdog() {
     fi
   fi
 
-  # 2. 月出站流量 80% / 90% 防偷跑预警（同一账期每档仅告警一次，换周期自动归零）
+  # 2. 月出站流量 80% / 90% 防偷跑预警（同一账期每档仅告警一次，换周期自动归零；vnstat 异常时不误报为 0）
   if [[ -f "${SUB_PY}" ]]; then
-    local tf_json tf_used tf_limit tf_remain tf_pct tf_cycle tf_warned_cycle tf_warned_tier tf_tier
+    local tf_json tf_ok tf_used tf_limit tf_remain tf_pct tf_cycle tf_warned_cycle tf_warned_tier tf_tier vn_last_alert
     tf_json="$(python3 "${SUB_PY}" --stats 2>/dev/null || true)"
     if [[ -n "${tf_json}" ]]; then
-      tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
-      tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
-      tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
-      tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
-      tf_cycle="$(echo "${tf_json}" | jq -r '.cycle_id // ""' 2>/dev/null || true)"
-      tf_tier="$(python3 -c "p=float('${tf_pct:-0}'); print(90 if p>=90 else (80 if p>=80 else 0))" 2>/dev/null || echo 0)"
-      if (( tf_tier > 0 )) && [[ -n "${tf_cycle}" ]]; then
-        tf_warned_cycle="$(echo "${state_json}" | jq -r '.tf_warned_cycle // ""' 2>/dev/null || true)"
-        tf_warned_tier="$(echo "${state_json}" | jq -r '.tf_warned_tier // 0' 2>/dev/null || echo 0)"
-        [[ "${tf_warned_cycle}" == "${tf_cycle}" ]] || tf_warned_tier=0
-        if (( tf_tier > tf_warned_tier )); then
-          if send_notify "🚨 月流量超 ${tf_tier}% 防偷跑预警" "本周期起始: ${tf_cycle}
+      tf_ok="$(echo "${tf_json}" | jq -r 'if .vnstat_ok == false then "false" else "true" end' 2>/dev/null || echo "false")"
+      if [[ "${tf_ok}" != "true" ]]; then
+        vn_last_alert="$(echo "${state_json}" | jq -r '.vnstat_last_alert // 0' 2>/dev/null || echo 0)"
+        if (( now_ts - vn_last_alert >= 82800 )); then
+          if send_notify "⚠️ 流量统计 vnstat 读取异常" "巡检未能从 vnstat 读取本周期出站流量（已跳过本次 80%/90% 阈值判断，避免误判为 0）。请登录检查 systemctl status vnstat。"; then
+            state_json="$(echo "${state_json}" | jq --argjson v "${now_ts}" '.vnstat_last_alert=$v' 2>/dev/null || echo "${state_json}")"
+          fi
+        fi
+      else
+        tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
+        tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
+        tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
+        tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
+        tf_cycle="$(echo "${tf_json}" | jq -r '.cycle_id // ""' 2>/dev/null || true)"
+        tf_tier="$(python3 -c "p=float('${tf_pct:-0}'); print(90 if p>=90 else (80 if p>=80 else 0))" 2>/dev/null || echo 0)"
+        if (( tf_tier > 0 )) && [[ -n "${tf_cycle}" ]]; then
+          tf_warned_cycle="$(echo "${state_json}" | jq -r '.tf_warned_cycle // ""' 2>/dev/null || true)"
+          tf_warned_tier="$(echo "${state_json}" | jq -r '.tf_warned_tier // 0' 2>/dev/null || echo 0)"
+          [[ "${tf_warned_cycle}" == "${tf_cycle}" ]] || tf_warned_tier=0
+          if (( tf_tier > tf_warned_tier )); then
+            if send_notify "🚨 月流量超 ${tf_tier}% 防偷跑预警" "本周期起始: ${tf_cycle}
 当前出站已用: ${tf_used} GB / ${tf_limit} GB (${tf_pct}%)
 剩余配额: ${tf_remain} GB
 请检查是否有设备软件异常偷跑流量，防止超出免费配额产生账单！"; then
-            state_json="$(echo "${state_json}" | jq --arg c "${tf_cycle}" --argjson t "${tf_tier}" '.tf_warned_cycle=$c | .tf_warned_tier=$t' 2>/dev/null || echo "${state_json}")"
+              state_json="$(echo "${state_json}" | jq --arg c "${tf_cycle}" --argjson t "${tf_tier}" '.tf_warned_cycle=$c | .tf_warned_tier=$t' 2>/dev/null || echo "${state_json}")"
+            fi
           fi
         fi
       fi
@@ -2746,7 +2796,9 @@ do_domain_tls() {
       write_sub_server
       render_configs
       reload_sing_box
-      systemctl restart "${SUB_SERVICE_NAME}"
+      if ! restart_sub_if_enabled; then
+        info "订阅服务此前已手动关闭，本次保持关闭状态（如需开启请进菜单 4 -> 1）"
+      fi
       info "已解绑域名并恢复无域名自签模式（HTTP 订阅）"
       show_nodes
       ;;
@@ -2855,17 +2907,95 @@ do_traffic_manage() {
   done
 }
 
+probe_doh_json() {
+  local url="$1" extra_hdr="${2:-}"
+  local resp_tmp meta http_code latency dns_status
+  resp_tmp="$(mktemp /tmp/sb-doh.XXXXXX)"
+  if [[ -n "${extra_hdr}" ]]; then
+    meta="$(curl -4 -sS -o "${resp_tmp}" -w '%{http_code} %{time_total}' --max-time 4 -H "${extra_hdr}" "${url}" 2>/dev/null || echo '000 0')"
+  else
+    meta="$(curl -4 -sS -o "${resp_tmp}" -w '%{http_code} %{time_total}' --max-time 4 "${url}" 2>/dev/null || echo '000 0')"
+  fi
+  http_code="${meta%% *}"
+  latency="${meta#* }"
+  dns_status="$(python3 - "${resp_tmp}" <<'PYDOH' 2>/dev/null || echo 'FAIL'
+import json, sys
+try:
+    with open(sys.argv[1], 'r', encoding='utf-8', errors='ignore') as f:
+        d = json.load(f)
+    if d.get('Status') == 0 and d.get('Answer'):
+        print('OK')
+    else:
+        print(f"RCODE={d.get('Status', 'unknown')}")
+except Exception:
+    print('FAIL')
+PYDOH
+)"
+  rm -f "${resp_tmp}"
+  echo "HTTP ${http_code} / ${latency}s | 解析=${dns_status}"
+}
+
 do_diag() {
   load_env 2>/dev/null || true
-  local hours="${1:-24}"
-  if ! [[ "${hours}" =~ ^[0-9]+$ ]] || (( hours < 1 || hours > 168 )); then
-    hours=24
+  local arg_raw="${*:-24}"
+  arg_raw="$(echo "${arg_raw}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+  [[ -n "${arg_raw}" ]] || arg_raw="24"
+
+  local mode="hours" hours="24" win_since="" win_until="" win_desc="最近 24 小时"
+  if [[ "${arg_raw}" =~ ^[0-9]+$ ]]; then
+    hours="${arg_raw}"
+    if (( hours < 1 || hours > 168 )); then
+      hours=24
+    fi
+    win_desc="最近 ${hours} 小时"
+  else
+    local parsed_win
+    parsed_win="$(python3 - "${arg_raw}" <<'PYWIN' 2>/dev/null || true
+import datetime, sys
+raw = sys.argv[1].strip()
+now = datetime.datetime.now()
+dt = None
+for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%H:%M"):
+    try:
+        dt = datetime.datetime.strptime(raw, fmt)
+        if fmt == "%H:%M":
+            dt = now.replace(hour=dt.hour, minute=dt.minute, second=0, microsecond=0)
+            if dt > now + datetime.timedelta(minutes=5):
+                dt -= datetime.timedelta(days=1)
+        break
+    except ValueError:
+        continue
+if dt is not None:
+    s = (dt - datetime.timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M:%S")
+    u = (dt + datetime.timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M:%S")
+    print(f"{s}|{u}")
+PYWIN
+)"
+    if [[ -n "${parsed_win}" && "${parsed_win}" == *"|"* ]]; then
+      mode="window"
+      win_since="${parsed_win%%|*}"
+      win_until="${parsed_win#*|}"
+      win_desc="精准故障窗口 ${win_since} ~ ${win_until}"
+    else
+      warn "时间格式无法识别（支持小时数如 24，或时间点如 10:30 / 2026-12-13 10:30），已回退为最近 24 小时"
+    fi
   fi
+
   local out_file="/tmp/sb-diag-sanitized.txt"
-  local raw_report
-  raw_report="$({
+  local raw_tmp
+  raw_tmp="$(mktemp /tmp/sb-diag-raw.XXXXXX)"
+  chmod 600 "${raw_tmp}"
+
+  local cache_status="暂无缓存"
+  if [[ -s /var/cache/vps-sub/policy_cache.json ]]; then
+    local cache_mtime
+    cache_mtime="$(date -r /var/cache/vps-sub/policy_cache.json '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '未知时间')"
+    cache_status="已就绪（最后更新: ${cache_mtime}）"
+  fi
+
+  {
     echo "================ Proxy Suite 脱敏排错诊断报告 ================"
-    echo "生成时间     : $(date '+%Y-%m-%d %H:%M:%S %Z') | 日志回溯窗口: 最近 ${hours} 小时"
+    echo "生成时间     : $(date '+%Y-%m-%d %H:%M:%S %Z') | 检索范围: ${win_desc}"
     echo "脚本版本     : ${SCRIPT_VERSION} | 架构: $(uname -m) | 内核: $(uname -r)"
     echo "系统启动时间 : $(uptime -s 2>/dev/null || echo unknown) | 运行负载: $(uptime 2>/dev/null | sed 's/.*load average:/load average:/')"
     echo "内存 / 磁盘  : $(free -h 2>/dev/null | awk '/^Mem:/ {print $3"/"$2}') | 根分区 $(df -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2" ("$5")"}')"
@@ -2874,18 +3004,18 @@ do_diag() {
     echo ""
     echo "--- 1. 核心服务状态与重启计数 ---"
     for svc in "${SERVICE_NAME}" "${SUB_SERVICE_NAME}"; do
-      echo "[${svc}] active=$(systemctl is-active "${svc}" 2>/dev/null || echo unknown) | $(systemctl show "${svc}" -p NRestarts -p ActiveEnterTimestamp -p Result 2>/dev/null | tr '\n' ' ')"
+      echo "[${svc}] active=$(systemctl is-active "${svc}" 2>/dev/null || echo unknown) | enabled=$(systemctl is-enabled "${svc}" 2>/dev/null || echo unknown) | $(systemctl show "${svc}" -p NRestarts -p ActiveEnterTimestamp -p Result 2>/dev/null | tr '\n' ' ')"
     done
     echo ""
-    echo "--- 2. 上游 DNS 实时连通性 ---"
-    local cf_ms gg_ms gh_code
-    cf_ms="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 4 -H 'accept: application/dns-json' 'https://1.1.1.1/dns-query?name=www.gstatic.com&type=A' 2>/dev/null || echo 'fail')"
-    gg_ms="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 4 -H 'accept: application/dns-json' 'https://8.8.8.8/dns-query?name=www.gstatic.com&type=A' 2>/dev/null || echo 'fail')"
-    gh_code="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 5 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list' 2>/dev/null || echo 'fail')"
-    echo "Cloudflare DoH (1.1.1.1) : ${cf_ms}"
-    echo "Google DoH     (8.8.8.8) : ${gg_ms}"
+    echo "--- 2. 上游 DNS 连通性与真实解析 ---"
+    local cf_res gg_res gh_code
+    cf_res="$(probe_doh_json 'https://1.1.1.1/dns-query?name=www.gstatic.com&type=A' 'accept: application/dns-json')"
+    gg_res="$(probe_doh_json 'https://8.8.8.8/resolve?name=www.gstatic.com&type=A')"
+    gh_code="$(curl -4 -s -o /dev/null -w 'HTTP %{http_code} / %{time_total}s' --max-time 5 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list' 2>/dev/null || echo 'fail')"
+    echo "Cloudflare DoH (1.1.1.1) : ${cf_res}"
+    echo "Google DoH     (8.8.8.8) : ${gg_res}"
     echo "GitHub 共享规则拉取      : ${gh_code}"
-    echo "策略磁盘缓存             : $([[ -s /var/cache/vps-sub/policy_cache.json ]] && echo '已就绪' || echo '暂无缓存')"
+    echo "策略磁盘缓存             : ${cache_status}"
     echo ""
     echo "--- 3. TLS 证书有效期 ---"
     if [[ -s "${TLS_CERT_FILE}" ]]; then
@@ -2899,37 +3029,50 @@ do_diag() {
     echo ""
     echo "--- 4. 本周期流量统计 ---"
     if [[ -f "${SUB_PY}" ]]; then
-      python3 "${SUB_PY}" --stats 2>/dev/null | jq -r '"已用: \(.used_gb) GB / \(.limit_gb) GB (\(.pct)%) | 剩余: \(.remain_gb) GB | 下次重置: \(.next_reset)"' 2>/dev/null || echo "读取失败"
+      python3 "${SUB_PY}" --stats 2>/dev/null | jq -r 'if .vnstat_ok == false then "vnstat 读取失败（请检查 vnstatd 服务）" else "已用: \(.used_gb) GB / \(.limit_gb) GB (\(.pct)%) | 剩余: \(.remain_gb) GB | 下次重置: \(.next_reset)" end' 2>/dev/null || echo "读取失败"
     fi
     echo ""
-    echo "--- 5. 最近 ${hours} 小时内核 OOM、订阅服务与 sing-box 异常日志 ---"
+    echo "--- 5. ${win_desc} 内核 OOM、订阅服务与 sing-box 日志 ---"
+    local j_args=()
+    if [[ "${mode}" == "window" ]]; then
+      j_args=(--since "${win_since}" --until "${win_until}" --no-pager)
+    else
+      j_args=(--since "${hours} hours ago" --no-pager)
+    fi
     local oom_logs sub_logs sb_err_all sb_err_count sb_logs
-    oom_logs="$(journalctl -k --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'oom|out of memory|killed process' | tail -n 10 || true)"
+    oom_logs="$(journalctl -k "${j_args[@]}" 2>/dev/null | grep -Ei 'oom|out of memory|killed process' | tail -n 10 || true)"
     echo "OOM 告警: ${oom_logs:-无}"
-    sub_logs="$(journalctl -u "${SUB_SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'error|fail|exception|traceback|warn|started|stopped' | tail -n 15 || true)"
+    sub_logs="$(journalctl -u "${SUB_SERVICE_NAME}" "${j_args[@]}" 2>/dev/null | grep -Ei 'error|fail|exception|traceback|warn|started|stopped' | tail -n 20 || true)"
     echo "[vps-sub 关键记录]:"
     if [[ -n "${sub_logs}" ]]; then
       echo "${sub_logs}"
     else
-      echo "最近 ${hours} 小时无异常记录"
+      echo "该范围内无异常记录"
     fi
-    sb_err_all="$(journalctl -u "${SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'error|fatal|warn|timeout|eof|reset|refused|dns|tls|started|stopped|reloading' || true)"
-    sb_err_count="$(printf '%s\n' "${sb_err_all}" | sed '/^$/d' | wc -l | tr -d ' ')"
-    echo "[vps-sing-box 关键日志]（${hours}h 共命中 ${sb_err_count} 条，展示最新最多 60 条）:"
-    if [[ -n "${sb_err_all}" ]]; then
-      printf '%s\n' "${sb_err_all}" | tail -n 60
+    if [[ "${mode}" == "window" ]]; then
+      sb_logs="$(journalctl -u "${SERVICE_NAME}" "${j_args[@]}" 2>/dev/null | tail -n 120 || true)"
+      echo "[vps-sing-box 故障窗口完整日志]（最多 120 条）:"
+      echo "${sb_logs:-该时间窗口内无 sing-box 日志}"
     else
-      sb_logs="$(journalctl -u "${SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | tail -n 20 || true)"
-      echo "${sb_logs:-最近 ${hours} 小时无异常日志}"
+      sb_err_all="$(journalctl -u "${SERVICE_NAME}" "${j_args[@]}" 2>/dev/null | grep -Ei 'error|fatal|warn|timeout|eof|reset|refused|dns|tls|started|stopped|reloading' || true)"
+      sb_err_count="$(printf '%s\n' "${sb_err_all}" | sed '/^$/d' | wc -l | tr -d ' ')"
+      echo "[vps-sing-box 关键日志]（${hours}h 共命中 ${sb_err_count} 条，展示最新最多 60 条；如需查更早时间点请传 HH:MM）:"
+      if [[ -n "${sb_err_all}" ]]; then
+        printf '%s\n' "${sb_err_all}" | tail -n 60
+      else
+        sb_logs="$(journalctl -u "${SERVICE_NAME}" "${j_args[@]}" 2>/dev/null | tail -n 20 || true)"
+        echo "${sb_logs:-最近 ${hours} 小时无异常日志}"
+      fi
     fi
     echo "=============================================================="
-  } 2>&1)"
+  } >"${raw_tmp}" 2>&1
 
-  python3 - "${ENV_FILE}" "${out_file}" <<'PYDIAG' <<<"${raw_report}"
+  python3 - "${ENV_FILE}" "${raw_tmp}" "${out_file}" <<'PYDIAG'
 import os, re, sys
 
-env_path, out_path = sys.argv[1], sys.argv[2]
-text = sys.stdin.read()
+env_path, raw_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(raw_path, "r", encoding="utf-8", errors="ignore") as f:
+    text = f.read()
 
 secrets = []
 if os.path.isfile(env_path):
@@ -2969,6 +3112,7 @@ with open(out_path, "w", encoding="utf-8") as f:
 os.chmod(out_path, 0o600)
 print(text)
 PYDIAG
+  rm -f "${raw_tmp}"
   info "以上报告已自动脱敏并保存至: ${GREEN}${out_file}${NC}（可直接复制发给 AI 排错）"
 }
 
@@ -2993,19 +3137,24 @@ show_menu() {
     if systemctl is-active --quiet "${SUB_SERVICE_NAME}" 2>/dev/null; then sst="${GREEN}运行中${NC}"; fi
     local tf_line=""
     if [[ -f "${SUB_PY}" && -f "${ENV_FILE}" ]]; then
-      local tf_json tf_used tf_limit tf_remain tf_pct tf_color="${GREEN}"
+      local tf_json tf_ok tf_used tf_limit tf_remain tf_pct tf_color="${GREEN}"
       tf_json="$(python3 "${SUB_PY}" --stats 2>/dev/null || true)"
       if [[ -n "${tf_json}" ]]; then
-        tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
-        tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
-        tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
-        tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
-        if python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=90 else 1)" 2>/dev/null; then
-          tf_color="${RED}"
-        elif python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=80 else 1)" 2>/dev/null; then
-          tf_color="${YELLOW}"
+        tf_ok="$(echo "${tf_json}" | jq -r 'if .vnstat_ok == false then "false" else "true" end' 2>/dev/null || echo "false")"
+        if [[ "${tf_ok}" != "true" ]]; then
+          tf_line="本周期出站: ${YELLOW}vnstat 读取异常（请检查 vnstatd 服务）${NC}"
+        else
+          tf_used="$(echo "${tf_json}" | jq -r '.used_gb // 0' 2>/dev/null || echo 0)"
+          tf_limit="$(echo "${tf_json}" | jq -r '.limit_gb // 10240' 2>/dev/null || echo 10240)"
+          tf_remain="$(echo "${tf_json}" | jq -r '.remain_gb // 0' 2>/dev/null || echo 0)"
+          tf_pct="$(echo "${tf_json}" | jq -r '.pct // 0' 2>/dev/null || echo 0)"
+          if python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=90 else 1)" 2>/dev/null; then
+            tf_color="${RED}"
+          elif python3 -c "import sys; sys.exit(0 if float('${tf_pct}')>=80 else 1)" 2>/dev/null; then
+            tf_color="${YELLOW}"
+          fi
+          tf_line="本周期出站: ${tf_color}${tf_used} GB${NC} / ${tf_limit} GB (剩余 ${tf_remain} GB | ${tf_pct}%)"
         fi
-        tf_line="本周期出站: ${tf_color}${tf_used} GB${NC} / ${tf_limit} GB (剩余 ${tf_remain} GB | ${tf_pct}%)"
       fi
     fi
     echo ""
@@ -3030,37 +3179,44 @@ show_menu() {
     echo -e "${CYAN}===========================================================${NC}"
     read -e -r -p "请输入数字 [0-14]: " c
     case "${c}" in
-      1) do_install ;;
-      2) show_nodes ;;
+      1) do_install || true ;;
+      2) show_nodes || true ;;
       3) if [[ -f "${LINKS_FILE}" ]]; then echo "--- 单节点链接 ---"; cat "${LINKS_FILE}"; echo ""; echo "--- Clash YAML ---"; cat "${CLASH_FILE}"; else err "请先执行安装"; fi ;;
-      4) do_sub_manage ;;
-      5) do_modify ;;
-      6) do_warp_manage ;;
-      7) do_check ;;
-      8) do_self_update ;;
+      4) do_sub_manage || true ;;
+      5) do_modify || true ;;
+      6) do_warp_manage || true ;;
+      7) do_check || true ;;
+      8) do_self_update || true ;;
       9)
         if install_sing_box && [[ -f "${CONFIG_FILE}" ]]; then
           systemctl restart "${SERVICE_NAME}" && info "内核更新并重启成功"
         fi
         ;;
-      10) do_harden ;;
-      11) do_domain_tls ;;
-      12) do_traffic_manage ;;
+      10) do_harden || true ;;
+      11) do_domain_tls || true ;;
+      12) do_traffic_manage || true ;;
       13)
         echo ""
         echo "1. 查看服务运行状态"
-        echo "2. 一键生成脱敏排错诊断报告（默认回溯 24 小时，白天断网晚上回家也能查）"
-        echo "3. 重启节点与订阅服务"
+        echo "2. 一键生成脱敏排错诊断报告（支持 24h 回溯或按故障时间点如 10:30 精准查）"
+        echo "3. 重启服务（尊重订阅关闭状态）"
         echo "0. 返回"
         read -e -r -p "请选择 [0-3]: " sc13
         case "${sc13}" in
           1) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true ;;
           2)
-            local diag_hours
-            read -e -r -p "请输入要回溯的日志小时数（直接回车默认 24，范围 1-168）: " diag_hours
-            do_diag "${diag_hours:-24}"
+            local diag_arg
+            read -e -r -p "请输入回溯小时数（回车默认 24）或故障时间点（如 10:30 / 2026-12-13 10:30）: " diag_arg
+            do_diag "${diag_arg:-24}" || true
             ;;
-          3) systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启" ;;
+          3)
+            systemctl restart "${SERVICE_NAME}"
+            if restart_sub_if_enabled; then
+              info "节点与订阅服务已重启"
+            else
+              info "节点服务已重启（订阅服务此前已手动关闭，本次保持关闭状态）"
+            fi
+            ;;
           *) ;;
         esac
         ;;
@@ -3084,7 +3240,8 @@ case "${1:-}" in
     exit 0
     ;;
   --diag)
-    do_diag "${2:-24}"
+    shift
+    do_diag "${*:-24}"
     exit 0
     ;;
   --install)

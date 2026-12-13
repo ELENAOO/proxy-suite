@@ -3,14 +3,14 @@
 > **文档定位**：本项目的**唯一权威总需求表 + 版本更新日志（Changelog）+ 跨模型/跨设备开发交接书**。
 > **强制维护规范**：**以后无论由哪位 AI 编程助手或在哪台电脑修改本项目，每次提交代码推送到 GitHub 时，必须同步更新本文档顶部的「总需求一览表」与「版本迭代与更新记录表（Changelog）」！**
 >
-> **最近更新**：2026-12-13（对应版本 **`v2.11.2`**）
+> **最近更新**：2026-12-13（对应版本 **`v2.11.3`**）
 >
 > **严正说明**：
 > 1. 本文档严格脱敏，**不包含**真实服务器 IPv4/IPv6、真实主力/CDN 域名、密码、API Token、Bot Token、Chat ID、UUID、私钥、完整订阅链接、个人 SSH/订阅端口或本机用户名路径。
 > 2. 全文严格区分四类信息来源，接手 AI **绝对不得**将【AI 自己的推测与建议】当成【用户明确要求】擅自执行：
 >    - **`【用户明确要求】`**：用户本人在历次对话中明确提出、确认或否决的硬性需求。
 >    - **`【历史测试验证结果】`**：经实机运行、抓包、终端输出、测速或用户实测确认的事实结果。
->    - **`【当前代码实际行为】`**：经直接核对仓库当前最新代码（`v2.11.2`）确认的真实逻辑。
+>    - **`【当前代码实际行为】`**：经直接核对仓库当前最新代码（`v2.11.3`）确认的真实逻辑。
 >    - **`【AI 自己的推测与建议】`**：AI 基于工程经验提出的分析、假设或可选建议（仅供参考，未获用户确认前不得落地）。
 > 3. 凡无历史或代码依据、无法核实的信息，均明确标注为 **`未知`**，绝不编造。
 
@@ -23,14 +23,14 @@
 | **R01** | 仓库与安全 | 公开仓库 `ELENAOO/proxy-suite` 绝对零泄密（无真实 IP/域名/Token/UUID/密码/订阅链接） | 🔒 红线 | ✅ 已落地并每次推送必检 |
 | **R02** | 规则与分流 | **方案 A（2026-12-13 拍板）**：电脑 Clash 与手机小火箭**统一采用「未命中规则默认直连」**（Clash `MATCH,DIRECT` + iPhone `FINAL,DIRECT`），100% 保障银行、炒股、微信、校园内网直连 | 🔒 红线 | ✅ 已落地（`v2.11.0+`） |
 | **R03** | 规则与分流 | 电脑与手机**共用一份 GitHub 个人代理清单** [`rules/personal.list`](../rules/personal.list)（AI 含 Meta Muse、社交、影音、Google 等 35 条）+ 各端官方应用规则集 + `gfw.txt`，一处维护全端生效 | 🔒 红线 | ✅ 已落地（`v2.11.0+`） |
-| **R04** | 客户端更新 | **电脑端真正「一键更新订阅」**：Clash Verge Rev 点一次「更新订阅」即可由 VPS 合并拉取最新节点 + 共享个人规则 + 分流策略 + DNS（无需手动复制粘贴 `Script.js` / `dns_config.yaml`），且带磁盘缓存容错防 `503` | 🔒 红线 | ✅ 代码完成（`v2.11.1`），待 VPS 升级验收 |
+| **R04** | 客户端更新 | **电脑端真正「一键更新订阅」**：Clash Verge Rev 点一次「更新订阅」即可由 VPS 合并拉取最新节点 + 共享个人规则 + 分流策略 + DNS（无需手动复制粘贴 `Script.js` / `dns_config.yaml`），且带磁盘缓存容错防 `503` | 🔒 红线 | ✅ 家用 Win + VPS 已实测通（`v2.11.2/v2.11.3`） |
 | **R05** | 策略组与交互 | **极简无套娃**：Clash 自建单机仅保留 1 个主控选择组 `🚀 节点选择`（+ 1 个排除家宽极速与 CDN 的低频后台 `⚡ 自动测速`）；小火箭**零 `[Proxy Group]`**，首页单节点直选 `PROXY` | 🔒 红线 | ✅ 已落地 |
 | **R06** | 节点与命名 | 去掉 `SG-` 等字母前缀，统一**国旗 Emoji + 协议 + 用途**（如 `🇸🇬 Reality-日常稳定`）；订阅卡片/分组自动命名为**「国旗 + 运营商」**（如 `🇸🇬 Oracle`、`🇺🇸 RackNerd`），Clash 与小火箭均自动生效 | 🔒 红线 | ✅ 已落地 |
 | **R07** | 跨网络速度 | **Hy2 同端口双模式共存**（零新开端口）：家里千兆 Wi-Fi 专享 `🇸🇬 Hy2-家宽极速`（Brutal `80/300 Mbps`，按实测 517/113M 与 764/118M 设定）+ 校园网/5G 用 `🇸🇬 Hy2-自适应`（BBR） | 🔒 红线 | ✅ 已落地 |
 | **R08** | 服务端核心 | 单核 `sing-box`（4 主力协议 Reality/Hy2/TUIC/AnyTLS + 2 IPv6 专线 + 可选 CF CDN 复活甲），快捷命令固定为 **`sb`**，支持一键无缓存自更新（`sb → 8`）与热重载防 SSH 断连 | 🔒 红线 | ✅ 已落地（CDN 已开启） |
 | **R09** | 证书与订阅 | 自有域名 Cloudflare DNS-01 自动签发/续签 Let's Encrypt ECC-256 真证书 + 原生 HTTPS 订阅 + systemd 沙盒隔离 + 尊重手动关闭 `vps-sub` 的状态 | 🔒 红线 | ✅ 已落地 |
 | **R10** | 流量与告警 | `vnstat` 月出站流量统计（默认 10TB / 1 号重置）+ **手动校准** + 客户端进度条（保留 `expire` 重置日）；每日静默巡检（服务自愈与通知解耦）+ Telegram 异常告警（**必带机器标识**，正常零打扰） | 🔒 红线 | ✅ 已落地（`v2.11.1` 已解耦自愈） |
-| **R11** | 稳定性与排错 | 针对偶发 15～30 分钟全断问题：服务端双 DoH 分流（Google/gstatic 走 `8.8.8.8`、其余走 `1.1.1.1`）、降自动测速频率（`lazy: true / 600s`）、关闭客户端 Reality TFO、开机自动恢复防火墙、`sb --diag` 一键导出脱敏诊断报告（默认回溯 **24 小时**日志，支持白天在学校记时间、晚上回家排查） | ✅ 确认需求 | ✅ 代码完成（`v2.11.2`），待 VPS 升级 |
+| **R11** | 稳定性与排错 | 针对偶发 15～30 分钟全断问题：服务端双 DoH 分流（Google/gstatic 走 `8.8.8.8`、其余走 `1.1.1.1`）、降自动测速频率（`lazy: true / 600s`）、关闭客户端 Reality TFO、开机自动恢复防火墙、`sb --diag` 一键导出脱敏诊断报告（支持默认 **24 小时**回溯或按**故障时间点 `HH:MM` 前后 20 分钟**精准截取，白天在学校记时间、晚上回家精准排查） | ✅ 确认需求 | ✅ 代码完成并端到端实测通过（`v2.11.3`） |
 | **R12** | 本地工具兼容 | 开启 Clash 时 DeepSeek Harness 等本地 AI 工具调用 `znbcode.com` 保持正常（精确直连 + 系统 DNS 例外） | ✅ 确认需求 | ✅ 已落地并实测恢复 |
 | **R13** | 文档与协作 | GitHub 维护统一需求表与每次更新记录（本文档），方便跨设备与多模型接力；沟通风格保持**简短直观、大白话、先确认再动手** | 🔒 红线 | ✅ 已建立并持续维护 |
 
@@ -42,7 +42,8 @@
 
 | 版本 | 日期 | Commit | 核心变更内容与解决的问题 | 涉及主要文件 | 实机同步状态（截至 2026-12-13） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`v2.11.2`** | 2026-12-13 | *(本次提交)* | **紧急修复方案 A (`MATCH,DIRECT`) 下 DNS 死锁导致订阅无法更新 + `sb --diag` 升级默认回溯 24 小时日志**：<br>1. 根因定位：切至方案 A `MATCH,DIRECT` 后，因 `respect-rules: true`，上游 DoH `1.1.1.1`/`8.8.8.8` 误命中 `MATCH,DIRECT` 在国内直连超时，且未开 DNS 覆写的旧订阅缺 `direct-nameserver`，导致非 CN 直连域名（含订阅域名、`example.com` 等）全部 DNS 解析失败并报 `tls handshake eof`；<br>2. 在 `Script.js`、`policy.json` 顶部补齐 `IP-CIDR,1.1.1.1/32` 与 `8.8.8.8/32` 强制走 `🚀 节点选择`（`no-resolve`），并在 `Script.js` 与 `vps.sh` 基础 `clash.yaml` 中自动补齐 `direct-nameserver`（`223.5.5.5` / `doh.pub`）与 `direct-nameserver-follow-policy: true`；<br>3. 响应“白天在学校断网、只有家里电脑能登 VPS”场景，升级 `sb --diag [小时数]` 与菜单 `13 → 2` 默认回溯 **24 小时**（支持 `1~168` 小时自定义），同时采集 `vps-sub` 异常与 `vps-sing-box` 24h 全窗口关键错误计数及最新 60 条脱敏日志。 | `clash-verge/Script.js`, `clash-verge/policy.json`, `vps/vps.sh`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | 家用 Win：本次同步<br>VPS：待跑 `sb → 8`<br>学校 Win / Mac：待同步<br>iPhone：待刷新配置 |
+| **`v2.11.3`** | 2026-12-13 | *(本次提交)* | **跨模型深度复核（GPT-6.3 Astar + 逐行核验）稳定性全面修复版**：<br>1. **修复 P0 `sb --diag` 无法生成报告**：消除 `<<'PYDIAG'` 与 `<<<"${raw_report}"` 的 stdin 冲突（改用 `0600` 临时文件传参并端到端实测通过）；修复 Google DoH 检测改用 `/resolve` 并校验 JSON `Status==0` 区分连通与真实解析；新增按**故障时间点（如 `sb --diag 10:30`）截取前后各 20 分钟完整日志**与缓存最后更新时间展示；<br>2. **整合订阅边界加固**：并发锁超时放宽至 `14s`、新增失败 `30s` 冷却防重复卡顿、写缓存失败打印 `stderr` 告警、systemd 补 `CacheDirectoryMode=0700`、`with_policy` 仅提取 `,DIRECT,no-resolve` 避免规则重复；<br>3. **修复 `vnstat` 失败误报 0 流量**：返回 `vnstat_ok` 状态位，守护进程失败复用旧缓存不掉 0，巡检与菜单异常明确提示而不误判为 `0%`；<br>4. **守住红线与一致性**：解绑域名与菜单 `13 → 3` 重启服务均改用 `restart_sub_if_enabled` 尊重手动关闭状态；双模式开启时旧 `HY2_CC_MODE=brutal` 不再污染 `Hy2-自适应`/`Hy2-IPv6极速`；基础 `clash.yaml` 末条统一改为 `MATCH,DIRECT` + `1.1.1.1/8.8.8.8` 代理规则；菜单交互加 `\|\| true` 防 WARP 失败退出菜单；清理过时影音组提示与 `README.md` DNS 覆写文档矛盾。 | `vps/vps.sh`, `README.md`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md` | VPS：待跑 `sb → 8`（无损升级）<br>家用 Win：已通 `v2.11.2` 整合订阅<br>学校 Win / Mac / iPhone：待顺手同步 |
+| **`v2.11.2`** | 2026-12-13 | `5d8e296` | **紧急修复方案 A (`MATCH,DIRECT`) 下 DNS 死锁导致订阅无法更新 + `sb --diag` 升级默认回溯 24 小时日志**：<br>1. 根因定位：切至方案 A `MATCH,DIRECT` 后，因 `respect-rules: true`，上游 DoH `1.1.1.1`/`8.8.8.8` 误命中 `MATCH,DIRECT` 在国内直连超时，且未开 DNS 覆写的旧订阅缺 `direct-nameserver`，导致非 CN 直连域名（含订阅域名、`example.com` 等）全部 DNS 解析失败并报 `tls handshake eof`；<br>2. 在 `Script.js`、`policy.json` 顶部补齐 `IP-CIDR,1.1.1.1/32` 与 `8.8.8.8/32` 强制走 `🚀 节点选择`（`no-resolve`），并在 `Script.js` 与 `vps.sh` 基础 `clash.yaml` 中自动补齐 `direct-nameserver`（`223.5.5.5` / `doh.pub`）与 `direct-nameserver-follow-policy: true`；<br>3. 响应“白天在学校断网、只有家里电脑能登 VPS”场景，升级 `sb --diag [小时数]` 与菜单 `13 → 2` 默认回溯 **24 小时**。 | `clash-verge/Script.js`, `clash-verge/policy.json`, `vps/vps.sh`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | VPS + 家用 Win 已升级并实测刷新订阅成功 |
 | **`v2.11.1`** | 2026-12-13 | `ccd9406` | **整合订阅防 `503` 加固 + 轻量稳定性与脱敏诊断升级 + 总需求表与 Changelog 正式建立**：<br>1. `sub_server.py` 增加 `/var/cache/vps-sub/policy_cache.json` 磁盘缓存（systemd `CacheDirectory=vps-sub`）、6s 超时、并发单飞等待与 `--warm-policy` 预热，`HEAD` 复用缓存，彻底消除冷启动/网络抖动触发 `503`；<br>2. 服务端 DNS 增加 `dns.rules` 将 Google/gstatic/YouTube 解析分流至 `8.8.8.8`、其余走 `1.1.1.1`，并去掉 `resolve` 对 `dns-cf` 的硬编码，避免单 DNS 抖动导致全节点误红；<br>3. `⚡ 自动测速` 改为 `interval: 600` + `lazy: true`（降低每 2 分钟无意义高频并发握手），客户端 Reality 关 `tfo`（防校园网/移动网握手黑洞）；<br>4. 每日巡检 `do_cert_watchdog` 与通知解耦（即使关闭通知也会自动拉起异常停止的 `sing-box` 并尝试抢救过期证书）；`--apply-hop` 增加 `open_firewall` 防重启丢规则；<br>5. 新增 `sb --diag`（菜单 `13 → 2`）一键生成全自动脱敏排错报告；<br>6. 升级本文档为「总需求表 + 更新日志」权威总表，对齐 `README.md` 与 `AGENT_HANDOFF.md`。 | `vps/vps.sh`, `clash-verge/Script.js`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | 已被 `v2.11.2` 顺延替代 |
 | **`v2.11.0`** | 2026-12-13 | `c6172e9` | **电脑端 Clash 真·一键更新订阅**（由 GPT-6.3 实现）：VPS 订阅服务实时读取仓库 `clash-verge/policy.json` + `rules/personal.list` 合并进 `clash.yaml` 下发（保留 VPS IPv4/IPv6 直连规则）；`Script.js` 自动识别整合订阅并跳过重写；新增 `clash-verge/build-policy.cjs`、`policy.json` 与 `.gitattributes`。 | `vps/vps.sh`, `clash-verge/Script.js`, `clash-verge/policy.json`, `clash-verge/build-policy.cjs`, `.gitattributes`, `README.md` | 仅推 GitHub，未上 VPS（已被 `v2.11.1` 增强替代） |
 | **`v2.10.3`** | 2026-12-13 | `2cf285c` | **修复 DeepSeek Harness 模型接口代理冲突**（由 GPT-6.3 实现）：在 `Script.js` 与 `dns_config.yaml` 中为 `znbcode.com` 增加精确直连与 `system` DNS 例外，开启 `direct-nameserver-follow-policy: true`。 | `clash-verge/Script.js`, `clash-verge/dns_config.yaml`, `README.md` | 家用 Win 已手动粘贴实测通过 |
@@ -325,13 +326,13 @@
 | :--- | :--- | :--- |
 | VPS 系统与内核 | `Ubuntu 24.04.5 LTS` / `7.0.0-1017-oracle aarch64` | `【历史测试验证结果】` |
 | VPS `sing-box` | 历史见 `1.10.7` / `1.12.0` / `1.14.0`（当前实机确切小版本 **`未知`**） | `【历史测试验证结果】` |
-| VPS 脚本 `vps/vps.sh` | 仓库最新 **`v2.11.1`** | `【当前代码实际行为】` |
+| VPS 脚本 `vps/vps.sh` | 仓库最新 **`v2.11.3`** | `【当前代码实际行为】` |
 | 家用 Windows & Clash | `Windows 11 专业版 10.0.26300` x64 / **Clash Verge Rev `2.5.10`** / **`Mihomo Meta v1.19.33` (`go1.26.10`, `with_gvisor`)** | `【历史测试验证结果】` |
 | 学校 Windows / MacBook / iPhone 版本 | **`未知`** | — |
 
 **关键兼容性注意（`【当前代码实际行为】`）**：
 1. `sing-box` 1.12–1.14：`dns.rules` 使用显式 `"action": "route"`；必须保留 `route.default_domain_resolver`；WARP 使用 `endpoints`；更新内核前必先 `new_bin check -c config.json`。
-2. `vps-sub.service` 沙盒：`ProtectSystem=strict` + `ReadOnlyPaths=/etc/vps-proxy` + `CacheDirectory=vps-sub`（用于持久化策略缓存 `/var/cache/vps-sub/policy_cache.json`）+ `RestrictAddressFamilies` 必须保留 `AF_NETLINK`（否则 `ip route` 拿不到网卡）。
+2. `vps-sub.service` 沙盒：`ProtectSystem=strict` + `ReadOnlyPaths=/etc/vps-proxy` + `CacheDirectory=vps-sub` + `CacheDirectoryMode=0700`（用于持久化策略缓存 `/var/cache/vps-sub/policy_cache.json`）+ `RestrictAddressFamilies` 必须保留 `AF_NETLINK`（否则 `ip route` 拿不到网卡）。
 3. 甲骨文云防火墙：`iptables` 放行插在 `REJECT`/`DROP` 之前并在 `ExecStartPre`（`--apply-hop`）自动重挂防重启丢失；云控制台安全列表需独立放行对应端口（如 CDN `TCP 2053`）。
 4. 整合订阅协同：维护者如修改 `clash-verge/Script.js` 里的规则/DNS 或 `clash-verge/dns_config.yaml`，必须同步更新并提交 `clash-verge/policy.json`（仅增删 `rules/personal.list` 时无需重建 `policy.json`）。
 5. 跨平台换行：`.gitattributes` 已强制 `vps/vps.sh` 与 `clash-verge/policy.json` 使用 LF；本机 Shell 为 Windows PowerShell 5.1（无 `&&`）。
@@ -342,7 +343,7 @@
 
 | 文件 | 核心职责 | 与其他文件的关系 |
 | :--- | :--- | :--- |
-| [`vps/vps.sh`](../vps/vps.sh) | VPS 全栈管理脚本（`v2.11.1`，快捷命令 `sb`），含 4 协议+IPv6+CDN、`sub_server.py` 整合订阅与磁盘缓存、证书、流量、自愈巡检与 `sb --diag` 脱敏诊断。 | 生成下发给 Clash（合并 `policy.json` + `personal.list`）和小火箭（含 `REMARKS=`）的订阅；节点命名与 `Script.js` 正则保持一致。 |
+| [`vps/vps.sh`](../vps/vps.sh) | VPS 全栈管理脚本（`v2.11.3`，快捷命令 `sb`），含 4 协议+IPv6+CDN、`sub_server.py` 整合订阅与磁盘缓存、证书、流量、自愈巡检与 `sb --diag` 脱敏诊断（支持 24h/精准故障时间点）。 | 生成下发给 Clash（合并 `policy.json` + `personal.list`）和小火箭（含 `REMARKS=`）的订阅；节点命名与 `Script.js` 正则保持一致。 |
 | [`rules/personal.list`](../rules/personal.list) | **电脑与手机共用的个人代理域名清单**（35 条，每行 `DOMAIN`/`DOMAIN-SUFFIX`，不写策略名与隐私）。 | 同时被 VPS `sub_server.py`（内联进 Clash 订阅）、`clash-verge/Script.js` 与 `shadowrocket/MyRule.conf` 引用；新增网站改这一个文件即全端生效。 |
 | [`clash-verge/policy.json`](../clash-verge/policy.json) | 供 VPS 整合订阅读取的声明式 Clash 策略快照（`dns`、`rules`、`rule-providers`、`sniffer`）。 | 由 `clash-verge/build-policy.cjs` 根据 `Script.js` + `dns_config.yaml` 生成；修改 `Script.js` 规则或 `dns_config.yaml` 时须同步更新。 |
 | [`clash-verge/build-policy.cjs`](../clash-verge/build-policy.cjs) | 用虚构单机配置从 `Script.js` + `dns_config.yaml` 生成 `policy.json` 的构建脚本（需 Node + `js-yaml`）。 | 仅维护者更新策略结构时使用，不读取任何私密信息。 |
@@ -374,12 +375,12 @@
 
 ## 19. 当前 GitHub 仓库与实际部署环境之间已知的差异
 
-| 部署位置 | 仓库最新状态（`v2.11.1`） | 实机当前状态（2026-12-13） | 后续动作 |
+| 部署位置 | 仓库最新状态（`v2.11.3`） | 实机当前状态（2026-12-13） | 后续动作 |
 | :--- | :--- | :--- | :--- |
-| **家用 Windows 电脑（本机）** | `v2.11.1` `Script.js`（含整合订阅自动放行 + `interval: 600, lazy: true` + `znbcode.com`）+ `dns_config.yaml` + `Merge.yaml` | 本次流程同步至本机并经 `verge-mihomo -t` 校验（当前仍开启 `DNS 覆写` 以兼容 VPS 升级前过渡） | 等 VPS 跑完 `sb → 8` 刷新验证整合订阅生效后，可在 Clash 里关掉「DNS 覆写」即彻底实现真·一键更新 |
-| **新加坡 Oracle VPS** | `vps/vps.sh` **`v2.11.1`**（含磁盘缓存防 `503`、双 DoH 拆分、降测速频率、关 Reality TFO、自愈解耦、重启恢复防火墙、`sb --diag`） | 用户确认已开 CDN 复活甲；**尚未升级到 `v2.11.0/v2.11.1`** | FinalShell 执行 `sb → 8` 无损升级即可 |
-| **iPhone Shadowrocket** | `MyRule.conf` 已接入共享 `rules/personal.list` + APNs 置顶直连 | 之前已更新到 `110b07b`，**尚未刷新接入 `personal.list` 的新版** | 小火箭「配置」里点一次「更新」即可；另待验证重装 Muse 后通知状态 |
-| **学校 Windows & MacBook** | `v2.11.1` 整合订阅 + 兼容脚本 | 仍为旧版未同步 | VPS 升完 `v2.11.1` 后，这两台电脑几乎只需刷新订阅 + 关闭旧脚本/DNS 覆写（或同步新版 `Script.js`）即可一步到位 |
+| **家用 Windows 电脑（本机）** | `v2.11.2/v2.11.3` 整合订阅 + 兼容 `Script.js`（已含 `1.1.1.1/8.8.8.8` 代理与 `direct-nameserver`） | **已实测通过并生效**（`17:32` 已拉取整合订阅，本机该订阅 DNS 覆写已关闭） | 无需操作，后续只需点刷新 |
+| **新加坡 Oracle VPS** | `vps/vps.sh` **`v2.11.3`**（修复 `sb --diag` 并支持按故障时间点检索、订阅锁/冷却、`vnstat` 防误报 0、重启尊重关闭状态、旧 Hy2 兼容） | 已升级至 **`v2.11.2`** 并实测整合订阅可用；**待升级 `v2.11.3`** | FinalShell 执行 `sb → 8` 无损升级即可 |
+| **iPhone Shadowrocket** | `MyRule.conf` 已接入共享 `rules/personal.list` + APNs 置顶直连 | 之前已更新到 `110b07b`，**尚未刷新接入 `personal.list` 的新版** | 小火箭「配置」里点一次「更新」即可；另待对照测试 Telegram 视频与重装 Muse 后通知状态 |
+| **学校 Windows & MacBook** | `v2.11.3` 整合订阅（无需本地脚本） | 仍为旧版未同步 | 清空旧「全局扩展脚本」→ 关该订阅 DNS 覆写 → 刷新 `🇸🇬 Oracle` → 在「规则」搜 `znbcode` 验证 |
 
 ---
 

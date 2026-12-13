@@ -2,7 +2,7 @@
 
 > **权威总表入口**：最新完整需求、红线与**每次版本更新记录（Changelog）**请优先阅读 👉 [`docs/PROJECT_REQUIREMENTS.md`](PROJECT_REQUIREMENTS.md)（每次更新代码必同步该文档）。
 >
-> **v2.11.2 当前架构速览**：电脑（Clash Verge Rev）与手机（Shadowrocket）已统一采用 **方案 A（未命中规则默认直连 + 共用 `rules/personal.list`）**，并已强制 `1.1.1.1`/`8.8.8.8` DoH 走代理 + 国内 `direct-nameserver` 兜底防止 `MATCH,DIRECT` 下 DNS 死锁；自建单机 Clash 订阅由 VPS 合并公开策略（带 `/var/cache/vps-sub/policy_cache.json` 磁盘缓存防 `503`），`sb --diag` 支持默认回溯 24 小时脱敏日志。以下早期搭建记录保留作历史参考。
+> **v2.11.3 当前架构速览**：电脑（Clash Verge Rev）与手机（Shadowrocket）已统一采用 **方案 A（未命中规则默认直连 + 共用 `rules/personal.list`）**，并已强制 `1.1.1.1`/`8.8.8.8` DoH 走代理 + 国内 `direct-nameserver` 兜底防止 `MATCH,DIRECT` 下 DNS 死锁；自建单机 Clash 订阅由 VPS 合并公开策略（带磁盘缓存、14s 并发等待与 30s 失败冷却防 `503`），`sb --diag` 支持默认 24 小时回溯或按故障时间点（如 `10:30`）精准抓取脱敏日志。以下早期搭建记录保留作历史参考。
 
 本文档用于帮助在其他设备（另一台 Windows、MacBook）上接力的 AI Agent 快速掌握本项目背景、已完成状态、硬性约束和后续优化方向。
 
