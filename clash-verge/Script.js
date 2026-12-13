@@ -1,5 +1,9 @@
 // Clash Verge Rev 全局扩展分流脚本（自建单机极简 1 主分组一处切换全局生效 + 识别国旗 Emoji + 保留全部国内直连与大文件防偷跑规则）
 function main(config, profileName) {
+  // 已整合策略的订阅保留服务端规则，其他订阅仍用原逻辑。
+  if (config['rule-providers'] && config['rule-providers'].personal &&
+      config['rule-providers'].personal.type === 'inline' && config.rules &&
+      config.rules.includes('RULE-SET,personal,🚀 节点选择')) return config;
   if (!config.proxies || config.proxies.length === 0) return config;
 
   // 1. 过滤机场订阅中的非节点提示信息，并为 TLS 协议节点统一注入 Chrome 浏览器指纹（兼容 Mihomo v1.19+）

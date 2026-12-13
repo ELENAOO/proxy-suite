@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.10.0 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.11.0 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR + 家宽极速Brutal同端口双模式) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
 # 内置：国旗Emoji节点与运营商订阅自动命名 + 极简无套娃分组 + Cloudflare域名真TLS证书与沙盒化自适应HTTPS订阅 + 证书续签告警推送(带机器标识) + 实时月流量进度条与手动校准 + 防BT封号与双层内网隔离 + 一键智能调优 + 一键安全加固 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.10.2"
+SCRIPT_VERSION="v2.11.0"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -491,7 +491,7 @@ load_env() {
 write_sub_server() {
   cat > "${SUB_PY}" <<'PYEOF'
 #!/usr/bin/env python3
-import base64, calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import base64, calendar, datetime, http.server, json, os, socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
 
 BASE = "/etc/vps-proxy"
 FULLCHAIN = os.path.join(BASE, "fullchain.pem")
@@ -644,6 +644,70 @@ def get_traffic_stats(use_cache=False):
         _STATS_CACHE["data"] = result
     return result
 
+POLICY_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/policy.json'
+PERSONAL_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list'
+_policy_lock = threading.Lock()
+_policy = None
+
+def fetch_policy():
+    # 仅下载声明式数据，不携带订阅请求头、地址或节点，不执行远程代码。
+    with urllib.request.urlopen(POLICY_URL, timeout=3) as response:
+        raw = response.read(262145)
+    if not raw or len(raw) > 262144:
+        raise ValueError('invalid policy length')
+    p = json.loads(raw)
+    if set(p) != {'dns', 'rules', 'rule-providers', 'sniffer'}:
+        raise ValueError('unsupported policy')
+    if (p['dns']['listen'] != '127.0.0.1:1053' or not p['dns']['enable'] or
+            not isinstance(p['sniffer'], dict) or not isinstance(p['rules'], list) or
+            not all(isinstance(r, str) for r in p['rules']) or p['rules'][-1] != 'MATCH,DIRECT'):
+        raise ValueError('invalid settings')
+    providers = p['rule-providers']
+    with urllib.request.urlopen(PERSONAL_URL, timeout=3) as response:
+        personal = response.read(131073)
+    if len(personal) > 131072:
+        raise ValueError('personal list too large')
+    entries = [line.strip() for line in personal.decode('utf-8-sig').splitlines()
+               if line.strip() and not line.strip().startswith('#')]
+    providers['personal'] = {'type': 'inline', 'behavior': 'classical', 'payload': entries}
+    for name, spec in providers.items():
+        if name == 'personal':
+            if (spec['type'] != 'inline' or spec['behavior'] != 'classical' or
+                    not isinstance(spec['payload'], list) or not spec['payload'] or
+                    not all(r.startswith(('DOMAIN,', 'DOMAIN-SUFFIX,')) and r.count(',') == 1
+                            and r.split(',')[1].strip() for r in spec['payload'])):
+                raise ValueError('invalid personal list')
+            continue
+        if (spec['type'] != 'http' or not spec['url'].startswith('https://raw.githubusercontent.com/') or
+                not spec['path'].startswith('./ruleset/') or '..' in spec['path'] or '\\' in spec['path']):
+            raise ValueError('invalid provider')
+    # YAML 支持 JSON 行内值，避免引入新的服务端依赖。
+    return {k: json.dumps(v, ensure_ascii=False, separators=(',', ':')) for k, v in p.items()}
+
+def with_policy(data):
+    global _policy
+    if _policy_lock.acquire(blocking=False):
+        try:
+            _policy = fetch_policy()
+        except Exception as exc:
+            print('Clash policy unavailable:', type(exc).__name__, file=sys.stderr)
+        finally:
+            _policy_lock.release()
+    p = _policy
+    if not p:
+        return None
+    prefix, _, rest = data.decode().partition('\ndns:\n')
+    _, _, rest = rest.partition('\nproxies:\n')
+    nodes, sep, old_rules = rest.partition('\nrules:\n')
+    if not sep or '\nproxy-groups:\n' not in nodes:
+        return None
+    bypass = [line.strip()[2:] for line in old_rules.splitlines()
+              if line.strip().startswith(('- IP-CIDR,', '- IP-CIDR6,'))]
+    rules = json.dumps(bypass + json.loads(p['rules']), ensure_ascii=False)
+    return (prefix + '\ndns: ' + p['dns'] + '\nproxies:\n' + nodes +
+            '\nsniffer: ' + p['sniffer'] + '\nrule-providers: ' + p['rule-providers'] +
+            '\nrules: ' + rules + '\n').encode()
+
 class SubHandler(http.server.BaseHTTPRequestHandler):
     server_version = "nginx"
     sys_version = ""
@@ -703,6 +767,10 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         else:
             with open(target, "rb") as f:
                 data = f.read()
+            data = with_policy(data)
+            if data is None:
+                self.send_error(503, 'Clash policy unavailable; keep previous profile')
+                return
         disp = f"attachment;filename*=UTF-8''{urllib.parse.quote(sub_name)}"
         title_b64 = base64.b64encode(sub_name.encode("utf-8")).decode("ascii")
         stats = get_traffic_stats(use_cache=True)
@@ -1290,6 +1358,7 @@ proxy-groups:
 
 rules:
   - IP-CIDR,${SERVER_IP}/32,DIRECT,no-resolve
+$(if [[ -n "${SERVER_IPV6:-}" ]]; then printf '  - IP-CIDR6,%s/128,DIRECT,no-resolve' "${SERVER_IPV6}"; fi)
   - GEOIP,LAN,DIRECT,no-resolve
   - GEOIP,CN,DIRECT,no-resolve
   - MATCH,🚀 节点选择

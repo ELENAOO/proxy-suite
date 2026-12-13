@@ -18,6 +18,16 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ---
 
+## v2.11.0 一键更新（自建 Clash 订阅）
+
+1. 仅首次在 VPS 的 `sb` 菜单选 `8` 升级。保留现有订阅链接，先在 Clash 刷新原订阅，查看订阅原文是否包含 `suite` 规则和 `personal` 的 `type: inline`。
+2. 备份本机扩展脚本后，旧用户将全局脚本更新到本版一次（新版识别整合订阅并跳过重写）。该订阅关闭本地 DNS 覆写，使用订阅自带 DNS。新电脑使用本项目整合订阅无需手动安装扩展。
+3. 此后点订阅卡片的「更新」。VPS 直接读取 `rules/personal.list` 和 `clash-verge/policy.json`，将个人清单、分流规则、DNS、域名识别和节点一起下发。GitHub 缓存有时延迟几分钟。第三方规则库仍按各自周期刷新。客户端开关、其他订阅和 iPhone 不受此按钮管理。
+
+维护者只改个人名单无需构建。整合订阅以 `policy.json` 为准，若从旧版扩展和 DNS 模板同步策略，需在安装 js-yaml 4 的开发环境运行 `node clash-verge/build-policy.cjs` 并核对、提交生成文件。
+
+VPS 仅下载公开策略数据，不执行远程 JS。下载失败沿用进程内上次策略，重启后首次获取失败返回 503，保留客户端旧订阅后重试。订阅服务升级仍需 `sb → 8`。下方手动同步仅供旧版或其他订阅使用。
+
 ## 目录结构
 
 电脑端模型接口直连修复：更新全局扩展脚本；若当前订阅启用了 DNS 覆写，还需同步 DNS 模板。仅刷新 `personal` 不会更新脚本或 DNS。模型接口使用系统 DNS，系统解析服务可见该域名。开启直连 DNS 跟随策略后，已有的其他自定义 DNS 策略也会用于直连。
@@ -32,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── docs/
 │   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.10.0（国旗 Emoji 节点 + 运营商订阅命名 + Hy2 自适应/家宽双模式 + 可选 CF CDN + 续签告警推送，快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.0，快捷命令 sb
 ├── clash-verge/
 │   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（自建单机极简 1 主分组一处切换 + 识别国旗 Emoji + 保留全部国内与大文件直连规则）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + unified-delay + store-fake-ip）
@@ -46,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.10.0）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.0）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`；更新内核前自动先校验现有配置，校验不通过则保留原内核）。
 - **国旗 Emoji 节点 + 运营商订阅自动命名**：自动按 VPS 地区与归属识别国旗 Emoji 与运营商简称——订阅卡片默认自动命名为 **`🇸🇬 Oracle`** / **`🇺🇸 RackNerd`**（菜单 `4 → 4` 随时自定义），节点名去掉冗长字母前缀、简洁直观：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
