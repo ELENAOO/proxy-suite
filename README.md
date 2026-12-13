@@ -3,6 +3,8 @@
 一套覆盖 **自建新加坡 VPS + Windows / macOS（Clash Verge Rev）+ iPhone（Shadowrocket 小火箭）** 的极简、高性能代理与分流配置项目，兼顾 **千兆家宽、校园网与移动 5G** 多网络切换场景。
 
 > **安全说明**：本仓库已完全脱敏，**不包含**真实服务器 IP、订阅 Token、UUID、密码或密钥。所有敏感凭据仅保存在 VPS 本机 `/etc/vps-proxy/env`（目录 `0700`、文件 `0600`）与各终端客户端中。
+>
+> **项目需求表与更新日志**：完整个人需求、历史设计决策、开发红线与**每次版本更新记录（Changelog）**统一维护在 👉 [**`docs/PROJECT_REQUIREMENTS.md`**](docs/PROJECT_REQUIREMENTS.md)（每次更新必同步）。
 
 ---
 
@@ -18,45 +20,46 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ---
 
-## v2.11.0 一键更新（自建 Clash 订阅）
+## v2.11.1 一键更新（方案 A 默认直连 + 整合订阅防 503 + 轻量排错）
 
-1. 仅首次在 VPS 的 `sb` 菜单选 `8` 升级。保留现有订阅链接，先在 Clash 刷新原订阅，查看订阅原文是否包含 `suite` 规则和 `personal` 的 `type: inline`。
-2. 备份本机扩展脚本后，旧用户将全局脚本更新到本版一次（新版识别整合订阅并跳过重写）。该订阅关闭本地 DNS 覆写，使用订阅自带 DNS。新电脑使用本项目整合订阅无需手动安装扩展。
-3. 此后点订阅卡片的「更新」。VPS 直接读取 `rules/personal.list` 和 `clash-verge/policy.json`，将个人清单、分流规则、DNS、域名识别和节点一起下发。GitHub 缓存有时延迟几分钟。第三方规则库仍按各自周期刷新。客户端开关、其他订阅和 iPhone 不受此按钮管理。
-
-维护者只改个人名单无需构建。整合订阅以 `policy.json` 为准，若从旧版扩展和 DNS 模板同步策略，需在安装 js-yaml 4 的开发环境运行 `node clash-verge/build-policy.cjs` 并核对、提交生成文件。
-
-VPS 仅下载公开策略数据，不执行远程 JS。下载失败沿用进程内上次策略，重启后首次获取失败返回 503，保留客户端旧订阅后重试。订阅服务升级仍需 `sb → 8`。下方手动同步仅供旧版或其他订阅使用。
+1. **统一规则（方案 A）**：电脑 Clash Verge Rev 与手机 Shadowrocket 均采用**未命中规则默认直连**（`MATCH,DIRECT` / `FINAL,DIRECT`），共用一份 GitHub 个人代理名单 [`rules/personal.list`](rules/personal.list)（每行一条 `DOMAIN-SUFFIX,example.org`，不写策略名或私密信息）。以后新增需代理网站，只需改这一处。
+2. **电脑端真·一键更新订阅**：
+   - 首次在 VPS 执行 `sb → 8` 升级到 **`v2.11.1`**（自动预热策略磁盘缓存 `/var/cache/vps-sub/policy_cache.json`，GitHub 临时不可达时自动降级缓存、告别冷启动 `503`）；
+   - 升级后在 Clash Verge Rev 刷新原订阅（保留链接不变），旧电脑一次性同步新版 `Script.js`（会自动识别整合订阅并放行）并在该订阅下关闭本地「DNS 覆写」；
+   - 此后只需点订阅卡片的 **「更新」**，VPS 会自动把节点、`rules/personal.list`、`clash-verge/policy.json` 分流与 DNS 一起下发（新电脑直接导入整合订阅即可，无需手动装脚本）。
+3. **运维与维护提示**：
+   - 仅增删 `rules/personal.list` 无需重建构建文件；若修改 `clash-verge/Script.js` 分流逻辑或 `clash-verge/dns_config.yaml`，需同步更新并提交 `clash-verge/policy.json`（可用 `node clash-verge/build-policy.cjs` 生成）；
+   - 遇偶发全节点断网时，先切换 `🇸🇬 CDN-复活备用` 定位链路，并在 VPS 运行 **`sb --diag`**（或 `sb → 13 → 2`）一键导出脱敏排错报告；
+   - 电脑端针对 DeepSeek Harness 模型接口 `znbcode.com` 已内置精确直连与 `system` DNS 例外。
 
 ## 目录结构
-
-电脑端模型接口直连修复：更新全局扩展脚本；若当前订阅启用了 DNS 覆写，还需同步 DNS 模板。仅刷新 `personal` 不会更新脚本或 DNS。模型接口使用系统 DNS，系统解析服务可见该域名。开启直连 DNS 跟随策略后，已有的其他自定义 DNS 策略也会用于直连。
-
-**方案 A（2026-12-13）**：电脑和手机的未匹配流量都直连。新增个人网站只需编辑 [共享清单](rules/personal.list)，每行一条 `DOMAIN-SUFFIX,example.org`，不写策略名或私人信息。应用库使用两端对应格式，电脑保留广告和大文件等专属规则。
-
-先发布清单并确认可访问，再按下文在每台电脑一次性同步扩展，手机更新远程配置。之后 Clash 的 `personal` 规则集每 24 小时检查更新，也可在规则集页面手动刷新。手机需更新规则集。刷新节点订阅不等于刷新规则。若个人清单未加载，未被其他规则覆盖的网站会直连。只导入 VPS 订阅不会安装扩展。
 
 ```text
 .
 ├── README.md                              # 项目说明与多端快速部署指南
 ├── docs/
-│   └── AGENT_HANDOFF.md                   # 给其他电脑 / 接力 AI Agent 的完整交接上下文
+│   ├── PROJECT_REQUIREMENTS.md            # ⭐ 权威总需求表 + 每次版本更新记录（Changelog）+ 完整交接书
+│   └── AGENT_HANDOFF.md                   # 跨设备快速接力简明指引
+├── rules/
+│   └── personal.list                      # 电脑与手机共用的个人代理域名清单（一处维护全端生效）
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.0，快捷命令 sb
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.1（快捷命令: sb）
 ├── clash-verge/
-│   ├── Script.js                          # Clash Verge Rev 全局扩展分流脚本（自建单机极简 1 主分组一处切换 + 识别国旗 Emoji + 保留全部国内与大文件直连规则）
+│   ├── policy.json                        # 供 VPS 整合订阅读取的声明式策略快照（dns/rules/rule-providers/sniffer）
+│   ├── build-policy.cjs                   # 从 Script.js + dns_config.yaml 生成 policy.json 的工具脚本
+│   ├── Script.js                          # Clash Verge Rev 兼容扩展脚本（自动放行整合订阅；旧订阅/机场按方案 A 生效）
 │   ├── Merge.yaml                         # 全局合并优化模板（tcp-concurrent + unified-delay + store-fake-ip）
-│   ├── dns_config.yaml                    # Fake-IP + 国内 DoH 加速 DNS 覆写模板（仅监听 127.0.0.1:1053）
+│   ├── dns_config.yaml                    # Fake-IP + 国内 DoH 加速 DNS 模板（仅监听 127.0.0.1:1053）
 │   └── config.tun.example.yaml            # TUN (stack: mixed) 核心参数参考
 └── shadowrocket/
-    └── MyRule.conf                        # iPhone 小火箭极简配置（零策略组，首页单节点直选 + 被墙清单 GFWList + FINAL,DIRECT 保障国内软件直连）
+    └── MyRule.conf                        # iPhone 小火箭极简配置（零策略组 + 共享 personal.list + APNs 直连 + GFWList + FINAL,DIRECT）
 ```
 
 ---
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.0）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.1）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`；更新内核前自动先校验现有配置，校验不通过则保留原内核）。
 - **国旗 Emoji 节点 + 运营商订阅自动命名**：自动按 VPS 地区与归属识别国旗 Emoji 与运营商简称——订阅卡片默认自动命名为 **`🇸🇬 Oracle`** / **`🇺🇸 RackNerd`**（菜单 `4 → 4` 随时自定义），节点名去掉冗长字母前缀、简洁直观：
   | 节点名称 | 协议 | 传输层 | 适用场景 |
@@ -72,8 +75,9 @@ VPS 仅下载公开策略数据，不执行远程 JS。下载失败沿用进程�
 - **安全、隐私与权限加固（v2.9.0）**：
   - **目录与进程隔离**：`/etc/vps-proxy` 锁死 `0700`，密钥与订阅配置 `0600`；订阅服务从配置文件读取 Token（不在 `ps aux` 暴露），配合 systemd 严格沙盒（`ProtectSystem=strict` / `NoNewPrivileges` / `MemoryMax=128M` / 并发连接上限 + `vnstat` 15 秒内存缓存），且升级时尊重用户手动关闭订阅的状态；
   - **双层私网隔离与防封号**：`sing-box` 路由层拦截 `bittorrent`（防甲骨文 DMCA 封号），并在 **DNS 解析前与解析后** 双层拦截 `ip_is_private`（防恶意域名解析至回环或云元数据地址）；
-  - **服务端加密 DoH**：使用 Cloudflare `1.1.1.1` / Google `8.8.8.8` DoH 替代机房明文 DNS；
-  - **防火墙防重复与默认 DROP 兜底**：裸 `iptables`/`ip6tables` 自动去重重建 `vps-allow` 规则、支持默认 `DROP` 链并在卸载时干净清理；
+  - **服务端双 DoH 分流**：使用 Google `8.8.8.8` DoH 负责 Google/gstatic/YouTube、Cloudflare `1.1.1.1` DoH 为默认，替代机房明文 DNS 并避免单上游抖动导致测速全红；
+  - **防火墙防重复、开机自动恢复与默认 DROP 兜底**：裸 `iptables`/`ip6tables` 自动去重重建 `vps-allow` 规则、`ExecStartPre` 开机自动重挂、支持默认 `DROP` 链并在卸载时干净清理；
+  - **巡检自愈与通知解耦 + 一键脱敏诊断（`sb --diag` / 菜单 `13 → 2`）**：即使关闭通知也会自动拉起异常停止的 `sing-box` 并抢救证书；断网时可手动一键生成自动打码敏感凭据的中文排错报告；
   - **一键系统安全加固（菜单 `10` / `sb --harden`）**：自动配置 `fail2ban` 保护当前 SSH 端口、开启 Ubuntu 安全补丁自动更新与 `journald` 100MB 日志封顶，并真实核验各项服务生效状态。
 - **域名真证书 / Cloudflare CDN 复活甲 / 证书续签告警推送（菜单 `11` / `sb --bind-domain` / `sb --cert-notify`）**：
   - 基于轻量 `acme.sh` + Cloudflare DNS-01（无需开放 80 端口，输入 Token 隐藏回显），自动签发 Let's Encrypt ECC-256 真证书并每 60 天静默续签；

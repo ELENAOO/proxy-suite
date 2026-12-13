@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# VPS 极简节点管理脚本 v2.11.0 (快捷命令: sb)
+# VPS 极简节点管理脚本 v2.11.1 (快捷命令: sb)
 # 官方 SagerNet/sing-box 单核：VLESS-Reality + Hysteria2(自适应BBR + 家宽极速Brutal同端口双模式) + TUIC v5 + AnyTLS(填充抗特征) + 可选 Cloudflare CDN 复活兜底
-# 内置：国旗Emoji节点与运营商订阅自动命名 + 极简无套娃分组 + Cloudflare域名真TLS证书与沙盒化自适应HTTPS订阅 + 证书续签告警推送(带机器标识) + 实时月流量进度条与手动校准 + 防BT封号与双层内网隔离 + 一键智能调优 + 一键安全加固 + 零缓存一键自更新
+# 内置：国旗Emoji节点与运营商订阅自动命名 + 极简无套娃分组 + Clash单次刷新整合策略(磁盘缓存容错防503) + Cloudflare域名真TLS证书与沙盒化自适应HTTPS订阅 + 巡检自愈与告警推送 + 一键脱敏排错诊断 + 实时月流量进度条与手动校准 + 防BT封号与双层内网隔离 + 一键智能调优 + 一键安全加固 + 零缓存一键自更新
 # 适用系统：Debian 11/12 / Ubuntu 20.04/22.04/24.04 (amd64 / arm64)
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.11.0"
+SCRIPT_VERSION="v2.11.1"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -646,54 +646,110 @@ def get_traffic_stats(use_cache=False):
 
 POLICY_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/clash-verge/policy.json'
 PERSONAL_URL = 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list'
+POLICY_CACHE_FILE = os.environ.get('SUB_POLICY_CACHE', '/var/cache/vps-sub/policy_cache.json')
+POLICY_DEDUPE_SEC = 5.0
 _policy_lock = threading.Lock()
 _policy = None
+_policy_ts = 0.0
+
+def validate_policy_dict(p):
+    if not isinstance(p, dict) or set(p) != {'dns', 'rules', 'rule-providers', 'sniffer'}:
+        raise ValueError('unsupported policy')
+    if (not isinstance(p['dns'], dict) or p['dns'].get('listen') != '127.0.0.1:1053' or not p['dns'].get('enable') or
+            not isinstance(p['sniffer'], dict) or not isinstance(p['rules'], list) or not p['rules'] or
+            not all(isinstance(r, str) for r in p['rules']) or p['rules'][-1] != 'MATCH,DIRECT'):
+        raise ValueError('invalid settings')
+    providers = p['rule-providers']
+    if not isinstance(providers, dict) or 'personal' not in providers:
+        raise ValueError('missing personal provider')
+    for name, spec in providers.items():
+        if not isinstance(spec, dict):
+            raise ValueError('invalid provider')
+        if name == 'personal':
+            if (spec.get('type') != 'inline' or spec.get('behavior') != 'classical' or
+                    not isinstance(spec.get('payload'), list) or not spec['payload'] or
+                    not all(isinstance(r, str) and r.startswith(('DOMAIN,', 'DOMAIN-SUFFIX,')) and r.count(',') == 1
+                            and r.split(',')[1].strip() for r in spec['payload'])):
+                raise ValueError('invalid personal list')
+            continue
+        if (spec.get('type') != 'http' or not str(spec.get('url', '')).startswith('https://raw.githubusercontent.com/') or
+                not str(spec.get('path', '')).startswith('./ruleset/') or '..' in spec['path'] or '\\' in spec['path']):
+            raise ValueError('invalid provider')
+    return {k: json.dumps(v, ensure_ascii=False, separators=(',', ':')) for k, v in p.items()}
+
+def save_policy_cache(p_raw):
+    try:
+        cache_dir = os.path.dirname(POLICY_CACHE_FILE)
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+        tmp = POLICY_CACHE_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(p_raw, f, ensure_ascii=False, separators=(',', ':'))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, POLICY_CACHE_FILE)
+    except Exception:
+        pass
+
+def load_policy_cache():
+    try:
+        if not os.path.isfile(POLICY_CACHE_FILE):
+            return None
+        with open(POLICY_CACHE_FILE, 'r', encoding='utf-8') as f:
+            p_raw = json.load(f)
+        return validate_policy_dict(p_raw)
+    except Exception:
+        return None
 
 def fetch_policy():
     # 仅下载声明式数据，不携带订阅请求头、地址或节点，不执行远程代码。
-    with urllib.request.urlopen(POLICY_URL, timeout=3) as response:
+    with urllib.request.urlopen(POLICY_URL, timeout=6) as response:
         raw = response.read(262145)
     if not raw or len(raw) > 262144:
         raise ValueError('invalid policy length')
     p = json.loads(raw)
-    if set(p) != {'dns', 'rules', 'rule-providers', 'sniffer'}:
+    if not isinstance(p, dict) or not isinstance(p.get('rule-providers'), dict):
         raise ValueError('unsupported policy')
-    if (p['dns']['listen'] != '127.0.0.1:1053' or not p['dns']['enable'] or
-            not isinstance(p['sniffer'], dict) or not isinstance(p['rules'], list) or
-            not all(isinstance(r, str) for r in p['rules']) or p['rules'][-1] != 'MATCH,DIRECT'):
-        raise ValueError('invalid settings')
-    providers = p['rule-providers']
-    with urllib.request.urlopen(PERSONAL_URL, timeout=3) as response:
+    with urllib.request.urlopen(PERSONAL_URL, timeout=6) as response:
         personal = response.read(131073)
     if len(personal) > 131072:
         raise ValueError('personal list too large')
     entries = [line.strip() for line in personal.decode('utf-8-sig').splitlines()
                if line.strip() and not line.strip().startswith('#')]
-    providers['personal'] = {'type': 'inline', 'behavior': 'classical', 'payload': entries}
-    for name, spec in providers.items():
-        if name == 'personal':
-            if (spec['type'] != 'inline' or spec['behavior'] != 'classical' or
-                    not isinstance(spec['payload'], list) or not spec['payload'] or
-                    not all(r.startswith(('DOMAIN,', 'DOMAIN-SUFFIX,')) and r.count(',') == 1
-                            and r.split(',')[1].strip() for r in spec['payload'])):
-                raise ValueError('invalid personal list')
-            continue
-        if (spec['type'] != 'http' or not spec['url'].startswith('https://raw.githubusercontent.com/') or
-                not spec['path'].startswith('./ruleset/') or '..' in spec['path'] or '\\' in spec['path']):
-            raise ValueError('invalid provider')
-    # YAML 支持 JSON 行内值，避免引入新的服务端依赖。
-    return {k: json.dumps(v, ensure_ascii=False, separators=(',', ':')) for k, v in p.items()}
+    p['rule-providers']['personal'] = {'type': 'inline', 'behavior': 'classical', 'payload': entries}
+    serialized = validate_policy_dict(p)
+    save_policy_cache(p)
+    return serialized
 
-def with_policy(data):
-    global _policy
-    if _policy_lock.acquire(blocking=False):
+def get_active_policy(refresh=True):
+    global _policy, _policy_ts
+    now = time.time()
+    if _policy is not None and ((not refresh) or (now - _policy_ts < POLICY_DEDUPE_SEC)):
+        return _policy
+    if _policy_lock.acquire(timeout=7):
         try:
-            _policy = fetch_policy()
-        except Exception as exc:
-            print('Clash policy unavailable:', type(exc).__name__, file=sys.stderr)
+            now = time.time()
+            if _policy is not None and ((not refresh) or (now - _policy_ts < POLICY_DEDUPE_SEC)):
+                return _policy
+            if not refresh:
+                cached = load_policy_cache()
+                if cached is not None:
+                    _policy = cached
+                    return _policy
+            try:
+                _policy = fetch_policy()
+                _policy_ts = time.time()
+                return _policy
+            except Exception as exc:
+                print('Clash policy refresh failed, using fallback cache:', type(exc).__name__, file=sys.stderr)
+                if _policy is None:
+                    _policy = load_policy_cache()
+                return _policy
         finally:
             _policy_lock.release()
-    p = _policy
+    return _policy if _policy is not None else load_policy_cache()
+
+def with_policy(data, refresh=True):
+    p = get_active_policy(refresh=refresh)
     if not p:
         return None
     prefix, _, rest = data.decode().partition('\ndns:\n')
@@ -767,7 +823,7 @@ class SubHandler(http.server.BaseHTTPRequestHandler):
         else:
             with open(target, "rb") as f:
                 data = f.read()
-            data = with_policy(data)
+            data = with_policy(data, refresh=send_body)
             if data is None:
                 self.send_error(503, 'Clash policy unavailable; keep previous profile')
                 return
@@ -838,6 +894,8 @@ if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--stats":
         print(json.dumps(get_traffic_stats(use_cache=False), ensure_ascii=False))
         sys.exit(0)
+    if len(sys.argv) >= 2 and sys.argv[1] == "--warm-policy":
+        sys.exit(0 if get_active_policy(refresh=True) is not None else 1)
     env_cfg = read_env_map()
     if len(sys.argv) >= 3:
         PORT = int(sys.argv[1])
@@ -961,6 +1019,9 @@ print(json.dumps(merged))
       { "tag": "dns-google", "type": "https", "server": "8.8.8.8" },
       { "tag": "dns-local", "type": "local" }
     ],
+    "rules": [
+      { "domain_suffix": ["gstatic.com", "google.com", "googleapis.com", "youtube.com", "googlevideo.com"], "action": "route", "server": "dns-google" }
+    ],
     "final": "dns-cf"
   },
   "inbounds": [
@@ -1052,7 +1113,7 @@ ${warp_endpoints_json}
       { "protocol": "bittorrent", "action": "reject" },
       { "ip_is_private": true, "action": "reject" },
       ${warp_route_rule}
-      { "action": "resolve", "server": "dns-cf", "strategy": "prefer_ipv4" },
+      { "action": "resolve", "strategy": "prefer_ipv4" },
       { "ip_is_private": true, "action": "reject" }
     ],
     "final": "direct"
@@ -1096,9 +1157,9 @@ EOF
   fi
   home_bw_q="&upmbps=${HY2_UP_MBPS}&downmbps=${HY2_DOWN_MBPS}"
 
-  # 5. Shadowrocket 链接与 Base64 订阅（绑定真证书后自动取消 insecure；支持 Hy2 自适应 BBR + 家宽 Brutal 双节点同端口共存）
+  # 5. Shadowrocket 链接与 Base64 订阅（绑定真证书后自动取消 insecure；支持 Hy2 自适应 BBR + 家宽 Brutal 双节点同端口共存；客户端 Reality 关闭 TFO 防校园网/移动网握手黑洞）
   cat > "${LINKS_FILE}" <<EOF
-vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless}")
+vless://${UUID}@${client_host}:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#$(urlencode "${n_vless}")
 EOF
   if [[ "${HY2_HOME_ENABLE:-1}" == "1" ]]; then
     cat >> "${LINKS_FILE}" <<EOF
@@ -1115,7 +1176,7 @@ EOF
   if [[ "${IPV6_NODES_ENABLE}" == "1" && -n "${SERVER_IPV6}" ]]; then
     has_v6="1"
     cat >> "${LINKS_FILE}" <<EOF
-vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none&tfo=1#$(urlencode "${n_vless_v6}")
+vless://${UUID}@[${SERVER_IPV6}]:${VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${REALITY_SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#$(urlencode "${n_vless_v6}")
 hysteria2://${HY2_PASS}@[${SERVER_IPV6}]:${HY2_PORT}?${sr_insecure_q}sni=${active_sni}${mport_q}${bw_q}${obfs_q}#$(urlencode "${n_hy2_v6}")
 EOF
   fi
@@ -1172,7 +1233,7 @@ proxies:
     uuid: "${UUID}"
     network: tcp
     udp: true
-    tfo: true
+    tfo: false
     tls: true
     flow: xtls-rprx-vision
     servername: "${REALITY_SNI}"
@@ -1283,7 +1344,7 @@ EOF
     uuid: "${UUID}"
     network: tcp
     udp: true
-    tfo: true
+    tfo: false
     tls: true
     flow: xtls-rprx-vision
     servername: "${REALITY_SNI}"
@@ -1351,9 +1412,9 @@ proxy-groups:
   - name: "⚡ 自动测速"
     type: url-test
     url: "https://www.gstatic.com/generate_204"
-    interval: 120
+    interval: 600
     tolerance: 30
-    lazy: false
+    lazy: true
     proxies: [${auto_names}]
 
 rules:
@@ -1434,6 +1495,7 @@ PrivateDevices=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 ReadOnlyPaths=${BASE_DIR}
+CacheDirectory=vps-sub
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 MemoryMax=128M
 TasksMax=32
@@ -1475,8 +1537,13 @@ WantedBy=multi-user.target"
   systemctl is-active --quiet "${SERVICE_NAME}" || { err "sing-box 启动失败，请运行 journalctl -u ${SERVICE_NAME} -n 20"; exit 1; }
   if [[ "${sub_was_disabled}" == "0" ]]; then
     systemctl is-active --quiet "${SUB_SERVICE_NAME}" || warn "订阅服务未启动，请检查 journalctl -u ${SUB_SERVICE_NAME} -n 10"
+    mkdir -p /var/cache/vps-sub && chmod 700 /var/cache/vps-sub
+    python3 "${SUB_PY}" --warm-policy >/dev/null 2>&1 || true
   else
     info "检测到订阅服务此前已手动关闭，本次更新保持关闭状态（如需开启请进菜单 4 -> 1）"
+  fi
+  if command -v crontab >/dev/null 2>&1; then
+    ensure_cert_watchdog_cron >/dev/null 2>&1 || true
   fi
 }
 
@@ -2273,14 +2340,13 @@ remove_cert_watchdog_cron() {
 
 do_cert_watchdog() {
   load_env 2>/dev/null || return 0
-  [[ "${NOTIFY_ENABLE:-0}" == "1" ]] || return 0
   local acme_bin="/root/.acme.sh/acme.sh"
   local state_json="{}"
   [[ -f "${CERT_STATE_FILE}" ]] && state_json="$(cat "${CERT_STATE_FILE}" 2>/dev/null || echo '{}')"
   local now_ts
   now_ts="$(date +%s)"
 
-  # 1. 节点核心服务存活自检与自动拉起抢救
+  # 1. 节点核心服务存活自检与自动拉起抢救（与消息通知解耦，即使关闭通知也会自动自愈）
   if ! systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
     systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || true
     sleep 2
@@ -2787,6 +2853,109 @@ do_traffic_manage() {
   done
 }
 
+do_diag() {
+  load_env 2>/dev/null || true
+  local out_file="/tmp/sb-diag-sanitized.txt"
+  local raw_report
+  raw_report="$({
+    echo "================ Proxy Suite 脱敏排错诊断报告 ================"
+    echo "生成时间     : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+    echo "脚本版本     : ${SCRIPT_VERSION} | 架构: $(uname -m) | 内核: $(uname -r)"
+    echo "系统启动时间 : $(uptime -s 2>/dev/null || echo unknown) | 运行负载: $(uptime 2>/dev/null | sed 's/.*load average:/load average:/')"
+    echo "内存 / 磁盘  : $(free -h 2>/dev/null | awk '/^Mem:/ {print $3"/"$2}') | 根分区 $(df -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2" ("$5")"}')"
+    echo "sing-box内核 : $([[ -x "${BIN_PATH}" ]] && "${BIN_PATH}" version 2>/dev/null | head -n 1 || echo 未安装)"
+    echo "节点功能开关 : 地区=${NODE_PREFIX:-unknown} | 真证书=$([[ -n "${TLS_DOMAIN:-}" && -s "${TLS_CERT_FILE}" ]] && echo 已启用 || echo 未启用) | CDN=${CDN_ENABLE:-0} | WARP=${WARP_ENABLE:-0} | IPv6=${IPV6_NODES_ENABLE:-0} | 通知=${NOTIFY_ENABLE:-0}"
+    echo ""
+    echo "--- 1. 核心服务状态与重启计数 ---"
+    for svc in "${SERVICE_NAME}" "${SUB_SERVICE_NAME}"; do
+      echo "[${svc}] active=$(systemctl is-active "${svc}" 2>/dev/null || echo unknown) | $(systemctl show "${svc}" -p NRestarts -p ActiveEnterTimestamp -p Result 2>/dev/null | tr '\n' ' ')"
+    done
+    echo ""
+    echo "--- 2. 上游 DNS 实时连通性 ---"
+    local cf_ms gg_ms gh_code
+    cf_ms="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 4 -H 'accept: application/dns-json' 'https://1.1.1.1/dns-query?name=www.gstatic.com&type=A' 2>/dev/null || echo 'fail')"
+    gg_ms="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 4 -H 'accept: application/dns-json' 'https://8.8.8.8/dns-query?name=www.gstatic.com&type=A' 2>/dev/null || echo 'fail')"
+    gh_code="$(curl -4 -s -o /dev/null -w '%{http_code} / %{time_total}s' --max-time 5 'https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/rules/personal.list' 2>/dev/null || echo 'fail')"
+    echo "Cloudflare DoH (1.1.1.1) : ${cf_ms}"
+    echo "Google DoH     (8.8.8.8) : ${gg_ms}"
+    echo "GitHub 共享规则拉取      : ${gh_code}"
+    echo "策略磁盘缓存             : $([[ -s /var/cache/vps-sub/policy_cache.json ]] && echo '已就绪' || echo '暂无缓存')"
+    echo ""
+    echo "--- 3. TLS 证书有效期 ---"
+    if [[ -s "${TLS_CERT_FILE}" ]]; then
+      echo "主力证书到期 : $(openssl x509 -enddate -noout -in "${TLS_CERT_FILE}" 2>/dev/null | cut -d'=' -f2 || echo unknown)"
+    else
+      echo "主力证书到期 : 未绑定"
+    fi
+    if [[ "${CDN_ENABLE:-0}" == "1" && -s "${CDN_CERT_FILE}" ]]; then
+      echo "CDN 证书到期 : $(openssl x509 -enddate -noout -in "${CDN_CERT_FILE}" 2>/dev/null | cut -d'=' -f2 || echo unknown)"
+    fi
+    echo ""
+    echo "--- 4. 本周期流量统计 ---"
+    if [[ -f "${SUB_PY}" ]]; then
+      python3 "${SUB_PY}" --stats 2>/dev/null | jq -r '"已用: \(.used_gb) GB / \(.limit_gb) GB (\(.pct)%) | 剩余: \(.remain_gb) GB | 下次重置: \(.next_reset)"' 2>/dev/null || echo "读取失败"
+    fi
+    echo ""
+    echo "--- 5. 最近 1 小时内核 OOM 与 sing-box 异常日志（最多 25 行）---"
+    local oom_logs sb_logs
+    oom_logs="$(journalctl -k --since '1 hour ago' --no-pager 2>/dev/null | grep -Ei 'oom|out of memory|killed process' | tail -n 10 || true)"
+    echo "OOM 告警: ${oom_logs:-无}"
+    sb_logs="$(journalctl -u "${SERVICE_NAME}" --since '1 hour ago' --no-pager 2>/dev/null | tail -n 25 || true)"
+    if [[ -n "${sb_logs}" ]]; then
+      echo "${sb_logs}"
+    else
+      echo "最近 1 小时无异常日志"
+    fi
+    echo "=============================================================="
+  } 2>&1)"
+
+  python3 - "${ENV_FILE}" "${out_file}" <<'PYDIAG' <<<"${raw_report}"
+import os, re, sys
+
+env_path, out_path = sys.argv[1], sys.argv[2]
+text = sys.stdin.read()
+
+secrets = []
+if os.path.isfile(env_path):
+    with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k in (
+                "SERVER_IP", "SERVER_IPV6", "TLS_DOMAIN", "CDN_DOMAIN", "CDN_EDGE_HOST",
+                "UUID", "CDN_UUID", "PRIVATE_KEY", "PUBLIC_KEY", "SHORT_ID",
+                "HY2_PASS", "HY2_OBFS_PASS", "TUIC_PASS", "ANYTLS_PASS", "SUB_TOKEN",
+                "WARP_PRIV_KEY", "WARP_IPV6", "NOTIFY_TG_TOKEN", "NOTIFY_TG_CHAT_ID",
+                "NOTIFY_BARK_URL", "NOTIFY_WECOM_URL", "CDN_WS_PATH",
+            ) and len(v) >= 4:
+                secrets.append((k, v))
+
+for k, v in sorted(secrets, key=lambda x: len(x[1]), reverse=True):
+    text = text.replace(v, f"<{k}>")
+
+# 兜底脱敏任意公网 IPv4（保留 1.1.1.1 / 8.8.8.8 / 127.0.0.1）与 IPv6 / UUID
+def mask_v4(m):
+    ip = m.group(0)
+    if ip in ("1.1.1.1", "8.8.8.8", "127.0.0.1", "0.0.0.0"):
+        return ip
+    return "<IPv4>"
+
+text = re.sub(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', mask_v4, text)
+text = re.sub(r'\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b', '<UUID>', text)
+text = re.sub(r'(?:[0-9a-fA-F]{0,4}:){3,7}[0-9a-fA-F]{1,4}', '<IPv6>', text)
+
+with open(out_path, "w", encoding="utf-8") as f:
+    f.write(text)
+os.chmod(out_path, 0o600)
+print(text)
+PYDIAG
+  info "以上报告已自动脱敏并保存至: ${GREEN}${out_file}${NC}（可直接复制发给 AI 排错）"
+}
+
 do_uninstall() {
   read -e -r -p "确认彻底卸载 sb 节点、订阅服务与配置？[y/N]: " ans
   [[ "${ans,,}" == "y" ]] || return 0
@@ -2796,7 +2965,7 @@ do_uninstall() {
   clear_hop
   clear_firewall_allow
   remove_cert_watchdog_cron
-  rm -rf "${BASE_DIR}"
+  rm -rf "${BASE_DIR}" /var/cache/vps-sub
   systemctl daemon-reload
   info "卸载完成"
 }
@@ -2839,7 +3008,7 @@ show_menu() {
     echo "10. 一键系统安全加固（Fail2ban 防爆破 / 自动安全补丁 / 日志封顶）"
     echo "11. 绑定域名 / 真 TLS 证书 / CDN 复活甲 / 续签告警通知"
     echo "12. 流量配额与手动校准（10TB 剩余显示 / 自定义月配额 / 重置日）"
-    echo "13. 查看运行状态与日志 / 重启服务"
+    echo "13. 查看运行状态 / 一键脱敏排错诊断 / 重启服务"
     echo "14. 彻底卸载"
     echo "0. 退出"
     echo -e "${CYAN}===========================================================${NC}"
@@ -2861,7 +3030,20 @@ show_menu() {
       10) do_harden ;;
       11) do_domain_tls ;;
       12) do_traffic_manage ;;
-      13) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true; read -e -r -p "是否重启服务？[y/N]: " rr; if [[ "${rr,,}" == "y" ]]; then systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启"; fi ;;
+      13)
+        echo ""
+        echo "1. 查看服务运行状态"
+        echo "2. 一键生成脱敏排错诊断报告（断网时直接发给 AI 分析）"
+        echo "3. 重启节点与订阅服务"
+        echo "0. 返回"
+        read -e -r -p "请选择 [0-3]: " sc13
+        case "${sc13}" in
+          1) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true ;;
+          2) do_diag ;;
+          3) systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启" ;;
+          *) ;;
+        esac
+        ;;
       14) do_uninstall; exit 0 ;;
       0) exit 0 ;;
       *) warn "请输入 0-14" ;;
@@ -2875,8 +3057,14 @@ case "${1:-}" in
     if [[ -f "${ENV_FILE}" ]]; then
       # shellcheck disable=SC1090
       source "${ENV_FILE}"
+      ensure_v2_defaults
       apply_hop
+      open_firewall
     fi
+    exit 0
+    ;;
+  --diag)
+    do_diag
     exit 0
     ;;
   --install)

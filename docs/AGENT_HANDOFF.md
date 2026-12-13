@@ -1,6 +1,8 @@
 # Agent Handoff（跨设备接力开发与运维交接文档）
 
-> v2.11.0 以 README 的整合订阅接入方式为准。自建单机订阅由 VPS 合并公开策略，客户端不要叠加旧脚本和本地 DNS 覆写。以下旧版部署记录仅供参考。
+> **权威总表入口**：最新完整需求、红线与**每次版本更新记录（Changelog）**请优先阅读 👉 [`docs/PROJECT_REQUIREMENTS.md`](PROJECT_REQUIREMENTS.md)（每次更新代码必同步该文档）。
+>
+> **v2.11.1 当前架构速览**：电脑（Clash Verge Rev）与手机（Shadowrocket）已统一采用 **方案 A（未命中规则默认直连 + 共用 `rules/personal.list`）**；自建单机 Clash 订阅由 VPS 合并公开策略（带 `/var/cache/vps-sub/policy_cache.json` 磁盘缓存防 `503`），升级 VPS 后刷新订阅即可一键同步节点+规则+DNS，且关闭本地 DNS 覆写。以下早期搭建记录保留作历史参考。
 
 本文档用于帮助在其他设备（另一台 Windows、MacBook）上接力的 AI Agent 快速掌握本项目背景、已完成状态、硬性约束和后续优化方向。
 

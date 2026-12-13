@@ -55,9 +55,9 @@ function main(config, profileName) {
         name: "⚡ 自动测速",
         type: "url-test",
         url: healthUrl,
-        interval: 120,
+        interval: 600,
         tolerance: 30,
-        lazy: false,
+        lazy: true,
         proxies: autoPool,
       },
     ];
@@ -86,9 +86,9 @@ function main(config, profileName) {
         name: "⚡ 自动测速",
         type: "url-test",
         url: healthUrl,
-        interval: 120,
+        interval: 600,
         tolerance: 30,
-        lazy: false,
+        lazy: true,
         proxies: autoPool,
       },
       ...activeRegions.map((r) => ({
