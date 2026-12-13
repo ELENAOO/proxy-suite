@@ -134,12 +134,6 @@ function main(config, profileName) {
       url: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/lancidr.txt",
       path: "./ruleset/lancidr.yaml",
     },
-    ai: {
-      ...ruleProviderCommon,
-      behavior: "classical",
-      url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/category-ai-!cn.yaml",
-      path: "./ruleset/ai.yaml",
-    },
     youtube: {
       ...ruleProviderCommon,
       behavior: "classical",
@@ -147,6 +141,25 @@ function main(config, profileName) {
       path: "./ruleset/youtube.yaml",
     },
   };
+
+  // 与小火箭共用个人清单。第三方应用库使用各自客户端支持的格式。
+  const raw = "https://raw.githubusercontent.com/";
+  const appRules = [];
+  function addList(name, source, target) {
+    config["rule-providers"][name] = {
+      ...ruleProviderCommon, behavior: "classical", format: "text",
+      url: raw + source, path: `./ruleset/suite-${name}.list`,
+    };
+    appRules.push(`RULE-SET,${name},${target}`);
+  }
+  const selected = "🚀 节点选择";
+  addList("personal", "ELENAOO/proxy-suite/main/rules/personal.list", selected);
+  const aiApps = ["OpenAI", "Claude", "Anthropic", "Gemini"];
+  for (const app of [...aiApps, "Twitter", "Telegram", "Instagram", "Whatsapp", "YouTube", "Netflix", "Google"]) {
+    addList(`app-${app}`, `blackmatrix7/ios_rule_script/master/rule/Clash/${app}/${app}.list`,
+      aiApps.includes(app) ? aiTarget : selected);
+  }
+  addList("gfw", "Loyalsoldier/surge-rules/release/ruleset/gfw.txt", selected);
 
   // 4. 定义分流优先级（仅对合法纯 IPv4/IPv6 VPS 服务器直连防 SSH 套娃断连，国内网站/银行/微信/大文件更新全部 DIRECT 直连）
   const vpsDirectRules = [];
@@ -191,19 +204,19 @@ function main(config, profileName) {
 
   config["rules"] = [
     ...vpsDirectRules,
+    "DOMAIN-SUFFIX,push.apple.com,DIRECT",
+    ...["github.com", "githubusercontent.com", "githubassets.com", "jsdelivr.net"]
+      .map(host => `DOMAIN-SUFFIX,${host},${selected}`),
     "RULE-SET,private,DIRECT",
     "RULE-SET,lancidr,DIRECT,no-resolve",
     "RULE-SET,reject,REJECT",
     ...bulkDownloadDirectRules,
     "AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,youtube)),REJECT",
-    `DOMAIN-SUFFIX,meta.ai,${aiTarget}`,
-    `DOMAIN-SUFFIX,muse.ai,${aiTarget}`,
-    `DOMAIN-SUFFIX,ai.meta.com,${aiTarget}`,
-    `RULE-SET,ai,${aiTarget}`,
+    ...appRules,
     "RULE-SET,direct,DIRECT",
     "RULE-SET,cncidr,DIRECT,no-resolve",
     "GEOIP,CN,DIRECT,no-resolve",
-    "MATCH,🚀 节点选择",
+    "MATCH,DIRECT",
   ];
 
   // 5. 开启域名嗅探

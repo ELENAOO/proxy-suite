@@ -20,6 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 目录结构
 
+**方案 A（2026-12-13）**：电脑和手机的未匹配流量都直连。新增个人网站只需编辑 [共享清单](rules/personal.list)，每行一条 `DOMAIN-SUFFIX,example.org`，不写策略名或私人信息。应用库使用两端对应格式，电脑保留广告和大文件等专属规则。
+
+先发布清单并确认可访问，再按下文在每台电脑一次性同步扩展，手机更新远程配置。之后 Clash 的 `personal` 规则集每 24 小时检查更新，也可在规则集页面手动刷新。手机需更新规则集。刷新节点订阅不等于刷新规则。若个人清单未加载，未被其他规则覆盖的网站会直连。只导入 VPS 订阅不会安装扩展。
+
 ```text
 .
 ├── README.md                              # 项目说明与多端快速部署指南
