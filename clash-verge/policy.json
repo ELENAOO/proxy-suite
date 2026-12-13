@@ -63,6 +63,8 @@
   "rules": [
     "DOMAIN,znbcode.com,DIRECT",
     "DOMAIN-SUFFIX,push.apple.com,DIRECT",
+    "IP-CIDR,1.1.1.1/32,🚀 节点选择,no-resolve",
+    "IP-CIDR,8.8.8.8/32,🚀 节点选择,no-resolve",
     "DOMAIN-SUFFIX,github.com,🚀 节点选择",
     "DOMAIN-SUFFIX,githubusercontent.com,🚀 节点选择",
     "DOMAIN-SUFFIX,githubassets.com,🚀 节点选择",

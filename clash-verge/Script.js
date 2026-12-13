@@ -206,17 +206,22 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,xz.pphimalayanrt.com,DIRECT",
   ];
 
-  // 部分订阅未启用客户端 DNS 覆写，需在订阅自带的 DNS 中也保留该例外。
+  // 部分订阅未启用客户端 DNS 覆写，需在订阅自带的 DNS 中也补齐直连 DNS 与模型域名例外（防止 MATCH,DIRECT 下回退到被墙的 1.1.1.1/8.8.8.8）。
   const modelHost = "znbcode.com";
   if (config.dns && config.dns.enable) {
     const dns = config.dns;
     dns["nameserver-policy"] = { ...dns["nameserver-policy"], [modelHost]: ["system"] };
-    if (dns["direct-nameserver"]) dns["direct-nameserver-follow-policy"] = true;
+    if (!Array.isArray(dns["direct-nameserver"]) || dns["direct-nameserver"].length === 0) {
+      dns["direct-nameserver"] = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query"];
+    }
+    dns["direct-nameserver-follow-policy"] = true;
   }
   config["rules"] = [
     `DOMAIN,${modelHost},DIRECT`,
     ...vpsDirectRules,
     "DOMAIN-SUFFIX,push.apple.com,DIRECT",
+    `IP-CIDR,1.1.1.1/32,${selected},no-resolve`,
+    `IP-CIDR,8.8.8.8/32,${selected},no-resolve`,
     ...["github.com", "githubusercontent.com", "githubassets.com", "jsdelivr.net"]
       .map(host => `DOMAIN-SUFFIX,${host},${selected}`),
     "RULE-SET,private,DIRECT",

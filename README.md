@@ -20,16 +20,16 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ---
 
-## v2.11.1 一键更新（方案 A 默认直连 + 整合订阅防 503 + 轻量排错）
+## v2.11.2 一键更新（方案 A 默认直连 + DNS 防死锁 + 24h 脱敏排错）
 
 1. **统一规则（方案 A）**：电脑 Clash Verge Rev 与手机 Shadowrocket 均采用**未命中规则默认直连**（`MATCH,DIRECT` / `FINAL,DIRECT`），共用一份 GitHub 个人代理名单 [`rules/personal.list`](rules/personal.list)（每行一条 `DOMAIN-SUFFIX,example.org`，不写策略名或私密信息）。以后新增需代理网站，只需改这一处。
 2. **电脑端真·一键更新订阅**：
-   - 首次在 VPS 执行 `sb → 8` 升级到 **`v2.11.1`**（自动预热策略磁盘缓存 `/var/cache/vps-sub/policy_cache.json`，GitHub 临时不可达时自动降级缓存、告别冷启动 `503`）；
+   - 首次在 VPS 执行 `sb → 8` 升级到 **`v2.11.2`**（自动预热策略磁盘缓存 `/var/cache/vps-sub/policy_cache.json`，GitHub 临时不可达时自动降级缓存、告别冷启动 `503`）；
    - 升级后在 Clash Verge Rev 刷新原订阅（保留链接不变），旧电脑一次性同步新版 `Script.js`（会自动识别整合订阅并放行）并在该订阅下关闭本地「DNS 覆写」；
    - 此后只需点订阅卡片的 **「更新」**，VPS 会自动把节点、`rules/personal.list`、`clash-verge/policy.json` 分流与 DNS 一起下发（新电脑直接导入整合订阅即可，无需手动装脚本）。
 3. **运维与维护提示**：
    - 仅增删 `rules/personal.list` 无需重建构建文件；若修改 `clash-verge/Script.js` 分流逻辑或 `clash-verge/dns_config.yaml`，需同步更新并提交 `clash-verge/policy.json`（可用 `node clash-verge/build-policy.cjs` 生成）；
-   - 遇偶发全节点断网时，先切换 `🇸🇬 CDN-复活备用` 定位链路，并在 VPS 运行 **`sb --diag`**（或 `sb → 13 → 2`）一键导出脱敏排错报告；
+   - 遇偶发全节点断网时，先切换 `🇸🇬 CDN-复活备用` 定位链路并记下时间点，回到可连 VPS 的终端后运行 **`sb --diag`**（或 `sb → 13 → 2`，默认回溯 **24 小时**，可传 `sb --diag 48` 自定义小时数）一键导出脱敏排错报告；
    - 电脑端针对 DeepSeek Harness 模型接口 `znbcode.com` 已内置精确直连与 `system` DNS 例外。
 
 ## 目录结构
@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 ├── rules/
 │   └── personal.list                      # 电脑与手机共用的个人代理域名清单（一处维护全端生效）
 ├── vps/
-│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.1（快捷命令: sb）
+│   └── vps.sh                             # 自建 VPS 极简管理脚本 v2.11.2（快捷命令: sb）
 ├── clash-verge/
 │   ├── policy.json                        # 供 VPS 整合订阅读取的声明式策略快照（dns/rules/rule-providers/sniffer）
 │   ├── build-policy.cjs                   # 从 Script.js + dns_config.yaml 生成 policy.json 的工具脚本
@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/ELENAOO/proxy-suite/main/vps/vps.sh
 
 ## 整体架构
 
-### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.1）
+### 1. VPS 服务端（[`vps/vps.sh`](vps/vps.sh) — v2.11.2）
 - **单内核零冗余**：基于官方最新 `SagerNet/sing-box`（优先通过无限流的 `releases.atom` 获取稳定版，支持 `amd64` / `arm64`；更新内核前自动先校验现有配置，校验不通过则保留原内核）。
 - **国旗 Emoji 节点 + 运营商订阅自动命名**：自动按 VPS 地区与归属识别国旗 Emoji 与运营商简称——订阅卡片默认自动命名为 **`🇸🇬 Oracle`** / **`🇺🇸 RackNerd`**（菜单 `4 → 4` 随时自定义），节点名去掉冗长字母前缀、简洁直观：
   | 节点名称 | 协议 | 传输层 | 适用场景 |

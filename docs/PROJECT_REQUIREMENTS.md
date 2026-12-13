@@ -3,14 +3,14 @@
 > **文档定位**：本项目的**唯一权威总需求表 + 版本更新日志（Changelog）+ 跨模型/跨设备开发交接书**。
 > **强制维护规范**：**以后无论由哪位 AI 编程助手或在哪台电脑修改本项目，每次提交代码推送到 GitHub 时，必须同步更新本文档顶部的「总需求一览表」与「版本迭代与更新记录表（Changelog）」！**
 >
-> **最近更新**：2026-12-13（对应版本 **`v2.11.1`**）
+> **最近更新**：2026-12-13（对应版本 **`v2.11.2`**）
 >
 > **严正说明**：
 > 1. 本文档严格脱敏，**不包含**真实服务器 IPv4/IPv6、真实主力/CDN 域名、密码、API Token、Bot Token、Chat ID、UUID、私钥、完整订阅链接、个人 SSH/订阅端口或本机用户名路径。
 > 2. 全文严格区分四类信息来源，接手 AI **绝对不得**将【AI 自己的推测与建议】当成【用户明确要求】擅自执行：
 >    - **`【用户明确要求】`**：用户本人在历次对话中明确提出、确认或否决的硬性需求。
 >    - **`【历史测试验证结果】`**：经实机运行、抓包、终端输出、测速或用户实测确认的事实结果。
->    - **`【当前代码实际行为】`**：经直接核对仓库当前最新代码（`v2.11.1`）确认的真实逻辑。
+>    - **`【当前代码实际行为】`**：经直接核对仓库当前最新代码（`v2.11.2`）确认的真实逻辑。
 >    - **`【AI 自己的推测与建议】`**：AI 基于工程经验提出的分析、假设或可选建议（仅供参考，未获用户确认前不得落地）。
 > 3. 凡无历史或代码依据、无法核实的信息，均明确标注为 **`未知`**，绝不编造。
 
@@ -30,7 +30,7 @@
 | **R08** | 服务端核心 | 单核 `sing-box`（4 主力协议 Reality/Hy2/TUIC/AnyTLS + 2 IPv6 专线 + 可选 CF CDN 复活甲），快捷命令固定为 **`sb`**，支持一键无缓存自更新（`sb → 8`）与热重载防 SSH 断连 | 🔒 红线 | ✅ 已落地（CDN 已开启） |
 | **R09** | 证书与订阅 | 自有域名 Cloudflare DNS-01 自动签发/续签 Let's Encrypt ECC-256 真证书 + 原生 HTTPS 订阅 + systemd 沙盒隔离 + 尊重手动关闭 `vps-sub` 的状态 | 🔒 红线 | ✅ 已落地 |
 | **R10** | 流量与告警 | `vnstat` 月出站流量统计（默认 10TB / 1 号重置）+ **手动校准** + 客户端进度条（保留 `expire` 重置日）；每日静默巡检（服务自愈与通知解耦）+ Telegram 异常告警（**必带机器标识**，正常零打扰） | 🔒 红线 | ✅ 已落地（`v2.11.1` 已解耦自愈） |
-| **R11** | 稳定性与排错 | 针对偶发 15～30 分钟全断问题：服务端双 DoH 分流（Google/gstatic 走 `8.8.8.8`、其余走 `1.1.1.1`）、降自动测速频率（`lazy: true / 600s`）、关闭客户端 Reality TFO、开机自动恢复防火墙、`sb` 一键导出脱敏诊断报告 | ✅ 确认需求 | ✅ 代码完成（`v2.11.1`），待 VPS 升级 |
+| **R11** | 稳定性与排错 | 针对偶发 15～30 分钟全断问题：服务端双 DoH 分流（Google/gstatic 走 `8.8.8.8`、其余走 `1.1.1.1`）、降自动测速频率（`lazy: true / 600s`）、关闭客户端 Reality TFO、开机自动恢复防火墙、`sb --diag` 一键导出脱敏诊断报告（默认回溯 **24 小时**日志，支持白天在学校记时间、晚上回家排查） | ✅ 确认需求 | ✅ 代码完成（`v2.11.2`），待 VPS 升级 |
 | **R12** | 本地工具兼容 | 开启 Clash 时 DeepSeek Harness 等本地 AI 工具调用 `znbcode.com` 保持正常（精确直连 + 系统 DNS 例外） | ✅ 确认需求 | ✅ 已落地并实测恢复 |
 | **R13** | 文档与协作 | GitHub 维护统一需求表与每次更新记录（本文档），方便跨设备与多模型接力；沟通风格保持**简短直观、大白话、先确认再动手** | 🔒 红线 | ✅ 已建立并持续维护 |
 
@@ -42,7 +42,8 @@
 
 | 版本 | 日期 | Commit | 核心变更内容与解决的问题 | 涉及主要文件 | 实机同步状态（截至 2026-12-13） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`v2.11.1`** | 2026-12-13 | *(本次提交)* | **整合订阅防 `503` 加固 + 轻量稳定性与脱敏诊断升级 + 总需求表与 Changelog 正式建立**：<br>1. `sub_server.py` 增加 `/var/cache/vps-sub/policy_cache.json` 磁盘缓存（systemd `CacheDirectory=vps-sub`）、6s 超时、并发单飞等待与 `--warm-policy` 预热，`HEAD` 复用缓存，彻底消除冷启动/网络抖动触发 `503`；<br>2. 服务端 DNS 增加 `dns.rules` 将 Google/gstatic/YouTube 解析分流至 `8.8.8.8`、其余走 `1.1.1.1`，并去掉 `resolve` 对 `dns-cf` 的硬编码，避免单 DNS 抖动导致全节点误红；<br>3. `⚡ 自动测速` 改为 `interval: 600` + `lazy: true`（降低每 2 分钟无意义高频并发握手），客户端 Reality 关 `tfo`（防校园网/移动网握手黑洞）；<br>4. 每日巡检 `do_cert_watchdog` 与通知解耦（即使关闭通知也会自动拉起异常停止的 `sing-box` 并尝试抢救过期证书）；`--apply-hop` 增加 `open_firewall` 防重启丢规则；<br>5. 新增 `sb --diag`（菜单 `13 → 2`）一键生成全自动脱敏排错报告；<br>6. 升级本文档为「总需求表 + 更新日志」权威总表，对齐 `README.md` 与 `AGENT_HANDOFF.md`。 | `vps/vps.sh`, `clash-verge/Script.js`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | 家用 Win：本次同步<br>VPS：待跑 `sb → 8`<br>学校 Win / Mac：待同步<br>iPhone：待刷新配置 |
+| **`v2.11.2`** | 2026-12-13 | *(本次提交)* | **紧急修复方案 A (`MATCH,DIRECT`) 下 DNS 死锁导致订阅无法更新 + `sb --diag` 升级默认回溯 24 小时日志**：<br>1. 根因定位：切至方案 A `MATCH,DIRECT` 后，因 `respect-rules: true`，上游 DoH `1.1.1.1`/`8.8.8.8` 误命中 `MATCH,DIRECT` 在国内直连超时，且未开 DNS 覆写的旧订阅缺 `direct-nameserver`，导致非 CN 直连域名（含订阅域名、`example.com` 等）全部 DNS 解析失败并报 `tls handshake eof`；<br>2. 在 `Script.js`、`policy.json` 顶部补齐 `IP-CIDR,1.1.1.1/32` 与 `8.8.8.8/32` 强制走 `🚀 节点选择`（`no-resolve`），并在 `Script.js` 与 `vps.sh` 基础 `clash.yaml` 中自动补齐 `direct-nameserver`（`223.5.5.5` / `doh.pub`）与 `direct-nameserver-follow-policy: true`；<br>3. 响应“白天在学校断网、只有家里电脑能登 VPS”场景，升级 `sb --diag [小时数]` 与菜单 `13 → 2` 默认回溯 **24 小时**（支持 `1~168` 小时自定义），同时采集 `vps-sub` 异常与 `vps-sing-box` 24h 全窗口关键错误计数及最新 60 条脱敏日志。 | `clash-verge/Script.js`, `clash-verge/policy.json`, `vps/vps.sh`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | 家用 Win：本次同步<br>VPS：待跑 `sb → 8`<br>学校 Win / Mac：待同步<br>iPhone：待刷新配置 |
+| **`v2.11.1`** | 2026-12-13 | `ccd9406` | **整合订阅防 `503` 加固 + 轻量稳定性与脱敏诊断升级 + 总需求表与 Changelog 正式建立**：<br>1. `sub_server.py` 增加 `/var/cache/vps-sub/policy_cache.json` 磁盘缓存（systemd `CacheDirectory=vps-sub`）、6s 超时、并发单飞等待与 `--warm-policy` 预热，`HEAD` 复用缓存，彻底消除冷启动/网络抖动触发 `503`；<br>2. 服务端 DNS 增加 `dns.rules` 将 Google/gstatic/YouTube 解析分流至 `8.8.8.8`、其余走 `1.1.1.1`，并去掉 `resolve` 对 `dns-cf` 的硬编码，避免单 DNS 抖动导致全节点误红；<br>3. `⚡ 自动测速` 改为 `interval: 600` + `lazy: true`（降低每 2 分钟无意义高频并发握手），客户端 Reality 关 `tfo`（防校园网/移动网握手黑洞）；<br>4. 每日巡检 `do_cert_watchdog` 与通知解耦（即使关闭通知也会自动拉起异常停止的 `sing-box` 并尝试抢救过期证书）；`--apply-hop` 增加 `open_firewall` 防重启丢规则；<br>5. 新增 `sb --diag`（菜单 `13 → 2`）一键生成全自动脱敏排错报告；<br>6. 升级本文档为「总需求表 + 更新日志」权威总表，对齐 `README.md` 与 `AGENT_HANDOFF.md`。 | `vps/vps.sh`, `clash-verge/Script.js`, `docs/PROJECT_REQUIREMENTS.md`, `docs/AGENT_HANDOFF.md`, `README.md` | 已被 `v2.11.2` 顺延替代 |
 | **`v2.11.0`** | 2026-12-13 | `c6172e9` | **电脑端 Clash 真·一键更新订阅**（由 GPT-6.3 实现）：VPS 订阅服务实时读取仓库 `clash-verge/policy.json` + `rules/personal.list` 合并进 `clash.yaml` 下发（保留 VPS IPv4/IPv6 直连规则）；`Script.js` 自动识别整合订阅并跳过重写；新增 `clash-verge/build-policy.cjs`、`policy.json` 与 `.gitattributes`。 | `vps/vps.sh`, `clash-verge/Script.js`, `clash-verge/policy.json`, `clash-verge/build-policy.cjs`, `.gitattributes`, `README.md` | 仅推 GitHub，未上 VPS（已被 `v2.11.1` 增强替代） |
 | **`v2.10.3`** | 2026-12-13 | `2cf285c` | **修复 DeepSeek Harness 模型接口代理冲突**（由 GPT-6.3 实现）：在 `Script.js` 与 `dns_config.yaml` 中为 `znbcode.com` 增加精确直连与 `system` DNS 例外，开启 `direct-nameserver-follow-policy: true`。 | `clash-verge/Script.js`, `clash-verge/dns_config.yaml`, `README.md` | 家用 Win 已手动粘贴实测通过 |
 | **`v2.10.3`** | 2026-12-13 | `92e5585` | **方案 A：电脑与手机统一默认直连 + 共用个人域名清单**（由 GPT-6.3 实现）：新建 `rules/personal.list`（35 条）；Clash `Script.js` 改用共享 `personal` + `app-*` + `gfw` 规则集并改为 `MATCH,DIRECT`；小火箭 `MyRule.conf` 引用同一份 `rules/personal.list`。 | `rules/personal.list`, `clash-verge/Script.js`, `shadowrocket/MyRule.conf`, `README.md`, `docs/PROJECT_REQUIREMENTS.md` | 家用 Win 已粘贴；iPhone 待刷新 |
@@ -264,7 +265,8 @@
 | 10 | iPhone Meta Muse AI 打开报“网络代理不对” | 域名未收录落入 `FINAL,DIRECT` | `v2.8.1` 加入 `meta.ai`/`muse.ai`/`ai.meta.com` 后对话正常 |
 | 11 | 开启 Clash 后 DeepSeek Harness 模型调用报 `ECONNRESET`（2026-12-13） | `znbcode.com` 虽走直连但 Clash DoH 解析失败 | `2cf285c` 为 `znbcode.com` 加精确直连 + `system` DNS 例外，用户实测对话恢复 |
 | 12 | iPhone 后台/锁屏收不到 Meta Muse AI 推送通知（2026-12-13） | 对照测试微信正常、全局代理与关小火箭均收不到 → **已 100% 排除代理原因** | 已完成 `push.apple.com` 规则优化；卸载重装 Muse 结果待用户反馈 |
-| 13 | 偶发校园网 + 手机 5G 同时断网 15～30 分钟后自愈 | **根因尚未抓到现场日志（`未知`）**，可能涉及单 IP 临时阻断/QoS、OCI 波动或服务端 DNS | `v2.11.1` 已加入双 DoH 拆分、降测速频率、关 Reality TFO、自愈解耦与 `sb --diag` 一键脱敏诊断，待下次复现用「测 CDN + 跑 `sb --diag`」定性 |
+| 13 | 偶发校园网 + 手机 5G 同时断网 15～30 分钟后自愈 | **根因尚未抓到现场日志（`未知`）**，可能涉及单 IP 临时阻断/QoS、OCI 波动或服务端 DNS | `v2.11.1/v2.11.2` 已加入双 DoH 拆分、降测速频率、关 Reality TFO、自愈解耦与 `sb --diag`（默认回溯 24h 日志），待下次复现用「测 CDN + 记时间 + 跑 `sb --diag`」定性 |
+| 14 | 切到方案 A (`MATCH,DIRECT`) 后 Clash 无法更新订阅（报 `tls handshake eof`）且未收录海外直连站超时（2026-12-13） | `respect-rules: true` + `MATCH,DIRECT` 导致 `1.1.1.1`/`8.8.8.8` DoH 走国内直连超时，且未开 DNS 覆写的旧订阅缺 `direct-nameserver` | `v2.11.2` 在 `Script.js`、`policy.json` 增加 `1.1.1.1/32` 与 `8.8.8.8/32` 走代理，并补齐 `direct-nameserver`（国内 DoH）与 `direct-nameserver-follow-policy: true` |
 
 ---
 

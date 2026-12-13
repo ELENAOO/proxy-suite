@@ -7,7 +7,7 @@
 # ==============================================================================
 set -euo pipefail
 
-SCRIPT_VERSION="v2.11.1"
+SCRIPT_VERSION="v2.11.2"
 REPO_SLUG="ELENAOO/proxy-suite"
 REPO_RAW_URL="https://raw.githubusercontent.com/${REPO_SLUG}/main/vps/vps.sh"
 
@@ -1221,6 +1221,8 @@ dns:
     - "pool.ntp.org"
   default-nameserver: [223.5.5.5, 119.29.29.29]
   proxy-server-nameserver: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+  direct-nameserver: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
+  direct-nameserver-follow-policy: true
   nameserver-policy:
     "geosite:cn,private": [https://223.5.5.5/dns-query, https://doh.pub/dns-query]
   nameserver: [https://1.1.1.1/dns-query, https://8.8.8.8/dns-query]
@@ -2855,11 +2857,15 @@ do_traffic_manage() {
 
 do_diag() {
   load_env 2>/dev/null || true
+  local hours="${1:-24}"
+  if ! [[ "${hours}" =~ ^[0-9]+$ ]] || (( hours < 1 || hours > 168 )); then
+    hours=24
+  fi
   local out_file="/tmp/sb-diag-sanitized.txt"
   local raw_report
   raw_report="$({
     echo "================ Proxy Suite 脱敏排错诊断报告 ================"
-    echo "生成时间     : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+    echo "生成时间     : $(date '+%Y-%m-%d %H:%M:%S %Z') | 日志回溯窗口: 最近 ${hours} 小时"
     echo "脚本版本     : ${SCRIPT_VERSION} | 架构: $(uname -m) | 内核: $(uname -r)"
     echo "系统启动时间 : $(uptime -s 2>/dev/null || echo unknown) | 运行负载: $(uptime 2>/dev/null | sed 's/.*load average:/load average:/')"
     echo "内存 / 磁盘  : $(free -h 2>/dev/null | awk '/^Mem:/ {print $3"/"$2}') | 根分区 $(df -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2" ("$5")"}')"
@@ -2896,15 +2902,25 @@ do_diag() {
       python3 "${SUB_PY}" --stats 2>/dev/null | jq -r '"已用: \(.used_gb) GB / \(.limit_gb) GB (\(.pct)%) | 剩余: \(.remain_gb) GB | 下次重置: \(.next_reset)"' 2>/dev/null || echo "读取失败"
     fi
     echo ""
-    echo "--- 5. 最近 1 小时内核 OOM 与 sing-box 异常日志（最多 25 行）---"
-    local oom_logs sb_logs
-    oom_logs="$(journalctl -k --since '1 hour ago' --no-pager 2>/dev/null | grep -Ei 'oom|out of memory|killed process' | tail -n 10 || true)"
+    echo "--- 5. 最近 ${hours} 小时内核 OOM、订阅服务与 sing-box 异常日志 ---"
+    local oom_logs sub_logs sb_err_all sb_err_count sb_logs
+    oom_logs="$(journalctl -k --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'oom|out of memory|killed process' | tail -n 10 || true)"
     echo "OOM 告警: ${oom_logs:-无}"
-    sb_logs="$(journalctl -u "${SERVICE_NAME}" --since '1 hour ago' --no-pager 2>/dev/null | tail -n 25 || true)"
-    if [[ -n "${sb_logs}" ]]; then
-      echo "${sb_logs}"
+    sub_logs="$(journalctl -u "${SUB_SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'error|fail|exception|traceback|warn|started|stopped' | tail -n 15 || true)"
+    echo "[vps-sub 关键记录]:"
+    if [[ -n "${sub_logs}" ]]; then
+      echo "${sub_logs}"
     else
-      echo "最近 1 小时无异常日志"
+      echo "最近 ${hours} 小时无异常记录"
+    fi
+    sb_err_all="$(journalctl -u "${SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | grep -Ei 'error|fatal|warn|timeout|eof|reset|refused|dns|tls|started|stopped|reloading' || true)"
+    sb_err_count="$(printf '%s\n' "${sb_err_all}" | sed '/^$/d' | wc -l | tr -d ' ')"
+    echo "[vps-sing-box 关键日志]（${hours}h 共命中 ${sb_err_count} 条，展示最新最多 60 条）:"
+    if [[ -n "${sb_err_all}" ]]; then
+      printf '%s\n' "${sb_err_all}" | tail -n 60
+    else
+      sb_logs="$(journalctl -u "${SERVICE_NAME}" --since "${hours} hours ago" --no-pager 2>/dev/null | tail -n 20 || true)"
+      echo "${sb_logs:-最近 ${hours} 小时无异常日志}"
     fi
     echo "=============================================================="
   } 2>&1)"
@@ -3033,13 +3049,17 @@ show_menu() {
       13)
         echo ""
         echo "1. 查看服务运行状态"
-        echo "2. 一键生成脱敏排错诊断报告（断网时直接发给 AI 分析）"
+        echo "2. 一键生成脱敏排错诊断报告（默认回溯 24 小时，白天断网晚上回家也能查）"
         echo "3. 重启节点与订阅服务"
         echo "0. 返回"
         read -e -r -p "请选择 [0-3]: " sc13
         case "${sc13}" in
           1) systemctl status "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" --no-pager -l || true ;;
-          2) do_diag ;;
+          2)
+            local diag_hours
+            read -e -r -p "请输入要回溯的日志小时数（直接回车默认 24，范围 1-168）: " diag_hours
+            do_diag "${diag_hours:-24}"
+            ;;
           3) systemctl restart "${SERVICE_NAME}" "${SUB_SERVICE_NAME}" && info "已重启" ;;
           *) ;;
         esac
@@ -3064,7 +3084,7 @@ case "${1:-}" in
     exit 0
     ;;
   --diag)
-    do_diag
+    do_diag "${2:-24}"
     exit 0
     ;;
   --install)
